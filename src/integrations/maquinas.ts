@@ -137,7 +137,7 @@ export async function statusMaquina(m: Maquina) {
   return { online: !!st.online, status: st.status, ultimaVenda: m.ultimaVenda, faturamentoHoje: m.vendasHoje };
 }
 
-export const CREDITO_MAX = () => Number(process.env.CREDITO_REMOTO_MAX_REAIS || 50);
+export const CREDITO_MAX = () => Number(process.env.CREDITO_REMOTO_MAX_REAIS || 60);
 
 /** Credito remoto em R$ (a plataforma converte em pulsos/jogadas). */
 export async function enviarCredito(m: Maquina, valor: number) {
