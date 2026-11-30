@@ -59,6 +59,26 @@ function unsupportedFigures(text: string, evidence: string): string[] {
   return [...money, ...outros];
 }
 
+// mensagem ao cliente e sempre em pt-BR: ingles (do modelo ou de um erro repassado) e texto tecnico nunca saem
+const EN_RE = /\b(the|and|you|your|is|are|was|will|can|please|thanks|thank|here|this|that|with|for|of|order|payment|sorry|hello|hi|we|our|I'm|I am|let me|i'll)\b/gi;
+const PT_RE = /\b(o|a|os|as|de|do|da|dos|das|que|para|pra|com|não|nao|você|voce|vc|seu|sua|é|um|uma|no|na|em|pedido|pagamento|obrigad[oa]|tudo|bom|boa|aqui)\b/gi;
+export function pareceIngles(t: string): boolean {
+  const semLink = t.replace(/https?:\/\/\S+/g, ' ');
+  const en = semLink.match(EN_RE)?.length ?? 0;
+  const pt = semLink.match(PT_RE)?.length ?? 0;
+  return (en >= 3 && en > pt) || (en >= 2 && pt === 0);
+}
+const TECNICO_RE = /\b(error|exception|undefined|null|stack ?trace|failed|timeout|ECONN\w*|fetch failed|AI_\w+Error|status (code )?[45]\d\d|HTTP [45]\d\d|internal server|traceback|TypeError|ZodError)\b/i;
+
+/** SKU e codigo interno: nunca vai para o cliente ("SKU 45625", "(SKU: 001)", "cód. SKU 45625"). */
+export function semSku(t: string): string {
+  return t
+    .replace(/\s*[([]\s*(?:c[oó]d(?:igo)?\.?\s*)?sku\b\s*[:#º°nN.]*\s*[\w-]+\s*[)\]]/gi, '')
+    .replace(/\s*[·,;–-]?\s*(?:c[oó]d(?:igo)?\.?\s*)?\bsku\b\s*[:#º°nN.]*\s*\d[\w-]*/gi, '')
+    .replace(/[ \t]+([,.;!?)])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 /**
  * Checagem antes de enviar: regras primeiro (sem custo); o modelo pequeno so reescreve quando algo foi sinalizado.
  */
@@ -73,6 +93,9 @@ export async function checkOutput(o: {
   personal?: boolean; vocab?: Set<string>;
 }): Promise<OutputCheck> {
   const issues: string[] = [];
+  // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever
+  if (/\b(sku|c[oó]digo do produto|c[oó]d\. ?do produto)\b/i.test(o.text)) issues.push('fala de SKU ou código do produto, que é interno: reescreva sem mencionar SKU nem código (use o nome do produto) e sem pedir isso ao cliente');
+  o.text = semSku(o.text);
   const evidence = o.evidence.join('\n') + JSON.stringify(o.facts ?? {});
   if (SENSITIVE_RE.some((r) => r.test(o.text))) issues.push('contém dado sensível (CPF/CNPJ/senha/token): remova');
   if (CLAIMS_HUMAN.test(o.text)) issues.push('nega ser IA: se perguntaram, diga com leveza que usa um assistente para responder rápido e que a pessoa acompanha tudo');
@@ -94,6 +117,8 @@ export async function checkOutput(o: {
     issues.push('passa procedimento sem ter consultado a base: troque por perguntas de diagnóstico ou diga que vai verificar com a engenharia');
   }
   if (o.channel === 'WHATSAPP' && o.text.length > WA_MAX_CHARS) issues.push(`longo demais para WhatsApp: no máximo ${WA_MAX_CHARS} caracteres`);
+  if (pareceIngles(o.text)) issues.push('está em inglês (ou mistura inglês): reescreva TUDO em português do Brasil, do jeito simples de quem escreveu');
+  if (TECNICO_RE.test(o.text)) issues.push('tem mensagem de erro ou texto técnico de sistema: tire isso e diga em português simples o que vai fazer (ex.: "vou ver aqui e já te falo")');
   if (!issues.length) return { text: o.text, issues, blocked: false };
 
   try {
@@ -107,9 +132,9 @@ export async function checkOutput(o: {
       }),
     );
     await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
-    const fixed = r.text.trim();
-    // segunda passada so com regras: se ainda tem dado sensivel ou afirma ser humano, bloqueia
-    if (!fixed || SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };
+    const fixed = semSku(r.text.trim());
+    // segunda passada so com regras: se ainda tem dado sensivel, afirma ser humano, esta em ingles ou tem erro tecnico, bloqueia
+    if (!fixed || SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed) || pareceIngles(fixed) || TECNICO_RE.test(fixed)) return { text: o.text, issues, blocked: true };
     return { text: fixed, issues, blocked: false };
   } catch {
     return { text: o.text, issues, blocked: true };

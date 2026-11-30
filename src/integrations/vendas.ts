@@ -21,7 +21,7 @@ export async function montarOrcamento(o: { itens: ItemPedido[]; cliente: Cliente
   const itens: Array<{ produtoId: string; quantidade: number }> = [];
   for (const it of o.itens) {
     const p = await acharProduto(it.produto);
-    if (!p) return { erro: `Não achei "${it.produto}" no catálogo da Girakids. Confirme o nome ou o SKU.` };
+    if (!p) return { erro: `Não achei "${it.produto}" no catálogo da Girakids. Pergunte ao cliente o nome do produto como ele conhece (nunca peça SKU ou código a ele).` };
     if ('varios' in p) return { erro: `"${it.produto}" bate com vários produtos; qual deles?`, opcoes: p.varios };
     if (!p.disponivel) return { erro: `${p.nome} está esgotado.` };
     itens.push({ produtoId: p.id, quantidade: it.pacotes });

@@ -195,8 +195,8 @@ export async function cotarFrete(cep: string, itens: ItemPedido[]) {
   let subtotal = 0;
   for (const it of itens) {
     const p = await acharProduto(it.produto);
-    if (!p) return { erro: `Não identifiquei "${it.produto}" no catálogo para calcular o frete. Mande só o número do SKU.` };
-    if ('varios' in p) return { erro: `"${it.produto}" bate com vários produtos. Mande o SKU (só o número) de um destes:`, opcoes: p.varios };
+    if (!p) return { erro: `Não identifiquei "${it.produto}" no catálogo para calcular o frete. Tente de novo com o SKU do catálogo (é interno: nunca peça SKU ou código ao cliente).` };
+    if ('varios' in p) return { erro: `"${it.produto}" bate com vários produtos. Use o SKU de um destes; se não souber qual, pergunte ao cliente pelo nome (nunca fale SKU ou código para ele):`, opcoes: p.varios };
     resolved.push({ produtoId: p.id, quantidade: it.pacotes });
     subtotal += p.precoVenda * (p.unidadesPacote || 1) * it.pacotes;
   }
