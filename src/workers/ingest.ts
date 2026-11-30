@@ -104,8 +104,13 @@ export async function mediaWorker(job: Job) {
   if (channel === 'WHATSAPP') {
     const item = msg.media[0];
     let b64: string | undefined = raw?.base64;
-    if (!b64) b64 = (await getMediaBase64(instance, raw?.key, raw?.message))?.base64;
-    const description = await describeMedia(item, b64);
+    // o WhatsApp as vezes ainda nao liberou o arquivo quando a mensagem chega: tenta de novo antes de desistir
+    for (let i = 0; !b64 && i < 3; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 3000 * i));
+      b64 = (await getMediaBase64(instance, raw?.key, raw?.message))?.base64;
+    }
+    let description = await describeMedia(item, b64);
+    if (/não consegui abrir/.test(description)) { await new Promise((r) => setTimeout(r, 4000)); description = await describeMedia(item, b64); }
     media.push({ ...item, description });
     parts.push(description);
   } else {
