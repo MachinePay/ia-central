@@ -18,6 +18,7 @@ import { INTIMATE_RE } from '../memory/persona.js';
 import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary } from '../memory/style.js';
 import { summarizeThread } from '../memory/summarize.js';
+import { respostaPronta } from '../memory/quick-replies.js';
 import { route, switchLimitReached, type RouteDecision } from '../routing/route.js';
 
 const LOCK_MS = 90_000;
@@ -78,6 +79,20 @@ async function respond(threadId: string, started: number) {
       await saveRun(threadId, { agent: thread.active_agent, model: '-', route: decision, toolCalls: [], inTok: 0, outTok: 0, latency: 0, outcome: 'SILENT' });
     }
     return;
+  }
+
+  // pergunta de sempre (cumprimento, catalogo): resposta pronta da equipe, sem gastar o modelo grande
+  if (decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts)) {
+    const pronta = await respostaPronta({ instance: thread.instance, contact: pack.contact, block: pack.block, recent: pack.recent }).catch(() => undefined);
+    if (pronta) {
+      let text = pronta.text;
+      if (!emojisAllowed()) text = stripEmojis(text) || text;
+      text = cleanHumanText(text) || text;
+      const status = await deliver({ thread, agent: decision.agent, text, lastInboundId: lastSeen });
+      await setThread(threadId, { active_agent: decision.agent, last_bot_at: new Date() });
+      await saveRun(threadId, { agent: decision.agent, model: 'pronta', route: { ...decision, pronta: pronta.intent, versoes: pronta.ids, perfil: pronta.perfil }, toolCalls: [], inTok: 0, outTok: 0, latency: Date.now() - started, outcome: status === 'DRAFT' ? 'DRAFT' : 'SENT', reply: text });
+      return;
+    }
   }
 
   // teto de custo diario
