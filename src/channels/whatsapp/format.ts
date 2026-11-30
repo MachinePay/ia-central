@@ -18,7 +18,13 @@ export function toWhatsapp(md: string): string {
 
 /** Quebra em ate 3 bolhas por paragrafo, no maximo 600 caracteres cada. */
 export function toBubbles(text: string): string[] {
-  const paragraphs = toWhatsapp(text).split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  const raw = toWhatsapp(text).split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  // abertura curtinha ("Pode sim.", "Claro!") sozinha numa bolha parece robo: vai junto com o paragrafo seguinte
+  const paragraphs: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i].length <= 20 && i + 1 < raw.length && !/[?]$/.test(raw[i])) { raw[i + 1] = `${raw[i]} ${raw[i + 1]}`; continue; }
+    paragraphs.push(raw[i]);
+  }
   const bubbles: string[] = [];
   for (const p of paragraphs) {
     if (p.length <= MAX_BUBBLE) {
