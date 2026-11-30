@@ -1,13 +1,13 @@
 import { sendDocument, sendText } from '../channels/whatsapp/evolution.js';
-import { pdfPedido } from '../lib/pdf-pedido.js';
+import { pdfPedidoGirakids } from '../lib/pdf-girakids.js';
 import { criarPedidoPrimeplush, pdfPedidoPrimeplush, type OrcamentoPp } from './primeplush.js';
 import { saveOutbound, upsertContact, upsertThread } from '../domain/repo.js';
 import type { InboundEvent } from '../domain/types.js';
 import { q } from '../lib/db.js';
 import { normalizePhone } from '../lib/phone.js';
 import { notifyGabriel } from '../delivery.js';
-import { instanceRoles, personaFor, setting } from '../lib/env.js';
-import { acharProduto, criarOrcamento, gerarPedido, resumoPedido, type ClientePedido, type ItemPedido, type PedidoResumo } from './girakids.js';
+import { env, instanceRoles, personaFor, setting } from '../lib/env.js';
+import { acharProduto, criarOrcamento, gerarPedido, girakids, resumoPedido, type ClientePedido, type ItemPedido, type PedidoResumo } from './girakids.js';
 
 /**
  * Vendas da Girakids: monta orcamento a partir do catalogo e, com o sim, vira pedido e avisa o comercial.
@@ -40,25 +40,36 @@ export function numeroVendedor(): string | undefined {
 }
 
 /** Orcamento -> pedido e aviso no WhatsApp configurado (ou no "Voce" do numero de quem vendeu). */
-export async function fecharPedido(orcamentoId: string, quem: { cliente?: string; instance?: string; telefone?: string }): Promise<{ pedido: PedidoResumo; resumo: string; pdf?: string }> {
+export async function fecharPedido(orcamentoId: string, quem: { cliente?: string; instance?: string; telefone?: string; threadId?: string; pix?: boolean }): Promise<{ pedido: PedidoResumo; resumo: string; pdf?: string; pix?: string }> {
   const pedido = await gerarPedido(orcamentoId);
   const resumo = resumoPedido(pedido);
   const via = quem.instance ?? numeroVendedor();
   await avisarPedido(`Pedido novo Girakids pela IA${quem.cliente ? ` (${quem.cliente})` : ''}: ${resumo}`, via);
   let pdf: string | undefined;
+  let pix: string | undefined;
   if (quem.telefone && via) {
+    const to = normalizePhone(quem.telefone);
+    // o mesmo PDF do botao "Baixar PDF" do sistema da Girakids, com os dados do pedido de la
+    const completo = await girakids<any>(`/pedidos/${pedido.id}`).catch(() => undefined);
     pdf = await (async () => {
-      const buf = await pdfPedido({
-        loja: 'Girakids', titulo: 'Pedido', numero: pedido.numero, cliente: quem.cliente,
-        itens: (pedido.itens ?? []).map((i) => ({ nome: i.nome, detalhe: `${i.unidadesPacote} un por pacote · R$ ${Number(i.precoUnitario).toFixed(2).replace('.', ',')} a unidade`, quantidade: `${i.quantidade} pct`, total: Number(i.total) })),
-        subtotal: pedido.subtotal != null ? Number(pedido.subtotal) : undefined, frete: pedido.frete ? Number(pedido.frete) : undefined, total: Number(pedido.total),
-        rodape: ['Girakids · Av. Cachoeira Paulista, 17', 'Pagamento e entrega combinados com o comercial.'],
-      });
-      await sendDocument(via, normalizePhone(quem.telefone!), buf, `pedido-girakids-${pedido.numero}.pdf`);
+      if (!completo) throw new Error('não consegui ler o pedido no sistema da Girakids');
+      const { buf, nome } = pdfPedidoGirakids(completo);
+      await sendDocument(via, to, buf, nome);
+      if (quem.threadId) await saveOutbound(quem.threadId, `[PDF do pedido ${completo.numeroFormatado ?? pedido.numero}]`, 'JOAO', 'SENT', {}, `pdf:${pedido.id}`).catch(() => undefined);
       return 'PDF do pedido enviado ao cliente';
     })().catch((e) => `PDF não foi enviado (${String((e as Error).message ?? e).slice(0, 120)})`);
+    // pagamento em PIX: a chave vai na hora, sem perguntar "posso mandar o pix?"
+    const forma = String(completo?.formaPagamento ?? '');
+    if (quem.pix || /PIX/.test(forma)) {
+      const chave = env.GIRAKIDS_PIX_KEY;
+      pix = await (async () => {
+        await sendText(via, to, `PIX:${chave}`);
+        if (quem.threadId) await saveOutbound(quem.threadId, `PIX:${chave}`, 'JOAO', 'SENT', {}, `pix:${pedido.id}`).catch(() => undefined);
+        return `chave PIX ${chave} enviada ao cliente`;
+      })().catch((e) => `chave PIX não foi enviada (${String((e as Error).message ?? e).slice(0, 120)})`);
+    }
   }
-  return { pedido, resumo, pdf };
+  return { pedido, resumo, pdf, pix };
 }
 
 /** Aviso de pedido novo no numero cadastrado (GIRAKIDS_AVISO_PEDIDOS), ou no "Voce" do numero de quem vendeu. */

@@ -83,6 +83,8 @@ const schema = z.object({
   GK_SENHA: z.string().default(''),
   GIRAKIDS_API_URL: z.string().default('https://girakidsbackend.onrender.com/api'),
   GIRAKIDS_API_KEY: z.string().default(''),
+  // chave PIX que o comercial manda depois do pedido (CNPJ da GK Comercio)
+  GIRAKIDS_PIX_KEY: z.string().default('17440365000130'),
   GIRAKIDS_EMAIL: z.string().default(''),
   GIRAKIDS_SENHA: z.string().default(''),
   PERSONAS: z.string().default('gabriel:Gabriel|fundador da SelfMachine'),

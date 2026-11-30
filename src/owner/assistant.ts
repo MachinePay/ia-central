@@ -384,7 +384,7 @@ mandar_para_cliente: true manda o resumo ao cliente pelo WhatsApp do João (o ve
       execute: async ({ orcamento_id, cliente_nome, telefone_cliente }) => {
         const tel = (telefone_cliente ?? '').replace(/\D/g, '');
         const r = await fecharPedido(orcamento_id, { instance: numeroVendedor(), cliente: cliente_nome, telefone: tel.length >= 10 ? (tel.startsWith('55') ? tel : `55${tel}`) : undefined });
-        return { ok: done(`pedido gerado: ${r.resumo}${r.pdf ? ` · ${r.pdf}` : ''}`) };
+        return { ok: done(`pedido gerado: ${r.resumo}${r.pdf ? ` · ${r.pdf}` : ''}${r.pix ? ` · ${r.pix}` : ''}`) };
       },
     }),
 

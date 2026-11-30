@@ -303,16 +303,21 @@ Depois mande ao cliente o resumo (itens, total) e pergunte se aprova. Só gere o
       }),
     }),
     girakids_aprovar_orcamento: tool({
-      description: 'Transforma o orçamento da Girakids em PEDIDO e avisa o comercial. Só use depois que o cliente aprovou claramente o resumo nesta conversa. Sem orcamento_id usa o último orçamento desta conversa.',
-      inputSchema: z.object({ orcamento_id: z.string().optional() }),
-      execute: wrap(ctx, 'girakids_aprovar_orcamento', async ({ orcamento_id }) => {
+      description: 'Transforma o orçamento da Girakids em PEDIDO e avisa o comercial. Só use depois que o cliente aprovou claramente o resumo nesta conversa. Sem orcamento_id usa o último orçamento desta conversa. O PDF do pedido (o mesmo do sistema da Girakids) e, se for PIX, a chave PIX vão sozinhos para o cliente.',
+      inputSchema: z.object({ orcamento_id: z.string().optional(), pix: z.boolean().optional().describe('true se o cliente vai pagar no PIX') }),
+      execute: wrap(ctx, 'girakids_aprovar_orcamento', async ({ orcamento_id, pix }) => {
         const id = orcamento_id ?? (ctx.thread.facts as any)?.orcamento_girakids;
         if (!id) return { erro: 'Não há orçamento nesta conversa. Monte um com girakids_orcamento.' };
         if (!facts().login_confirmado_girakids) { const c = (ctx.contact.logins as any)?.girakids; return { erro: `Antes de tirar o pedido pergunte "seu login é ${c ? loginDe(c) : '(peça o login)'}?" e confirme com login_cliente (acao confirmar).` }; }
         if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== facts().login_confirmado_girakids) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
-        const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined });
+        const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined, threadId: ctx.thread.id, pix });
         await setFact('login_confirmado_girakids', null); // proximo pedido: pergunta o login de novo
-        return { ok: true, pedido: r.resumo, pdf: r.pdf, orientacao: `Confirme ao cliente o número do pedido${r.pdf?.startsWith('PDF do pedido enviado') ? ' e diga que mandou o PDF' : ''} e que o comercial segue com pagamento e entrega.` };
+        const pixOk = !!r.pix?.startsWith('chave PIX');
+        return {
+          ok: true, pedido: r.resumo, pdf: r.pdf, pix: r.pix,
+          orientacao: `Confirme ao cliente o número do pedido e o total${r.pdf?.startsWith('PDF do pedido enviado') ? ', diga que mandou o PDF aqui no WhatsApp' : ''}`
+            + (pixOk ? '. A chave PIX JÁ FOI ENVIADA nesta conversa: NÃO pergunte se pode mandar o PIX e não repita a chave; só peça para mandar o comprovante assim que pagar, que você já dá baixa para a expedição.' : '. Pagamento que não seja PIX: diga que o comercial segue com o pagamento.'),
+        };
       }),
     }),
     catalogo_primeplush: tool({
