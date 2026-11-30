@@ -6,7 +6,7 @@ import { deliver, notifyGabriel } from '../delivery.js';
 import { getThread, lastInboundId, setThread } from '../domain/repo.js';
 import type { Agent, Specialist, Thread } from '../domain/types.js';
 import { one, q } from '../lib/db.js';
-import { emojisAllowed, env, setting } from '../lib/env.js';
+import { emojisAllowed, env, inicioDoTurno, numberOf, numberRule, personaFor, setting } from '../lib/env.js';
 import { cleanHumanText, stripEmojis } from '../channels/whatsapp/format.js';
 import { sendPresence } from '../channels/whatsapp/evolution.js';
 import { addCost, costToday, costUsd } from '../lib/llm.js';
@@ -81,8 +81,24 @@ async function respond(threadId: string, started: number) {
     return;
   }
 
+  // horario da IA ligado: na primeira resposta do turno para esta pessoa, cumprimenta e se apresenta com o turno
+  let apresentar = false;
+  if (decision.action === 'AGENT' && thread.channel === 'WHATSAPP') {
+    const ini = inicioDoTurno(numberOf(thread.instance));
+    if (ini) {
+      const ja = await one<{ n: number }>(`SELECT count(*)::int n FROM messages WHERE thread_id = $1 AND direction = 'OUTBOUND' AND sender IS NOT NULL AND sender <> 'HUMAN' AND created_at >= $2`, [threadId, ini]);
+      if (!ja?.n) {
+        apresentar = true;
+        const h = numberRule(numberOf(thread.instance)).horario;
+        const nome = personaFor(thread.instance).name;
+        decision.internalNote = `${decision.internalNote ?? ''}
+PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento normal (bom dia, boa tarde ou boa noite, conforme a hora) e se apresente numa frase curta, ex.: "aqui é o ${nome}, eu atendo no turno das ${h.inicio} às ${h.fim}". Depois responda o que ela pediu. Nas próximas mensagens não se apresente de novo.`.trim();
+      }
+    }
+  }
+
   // pergunta de sempre (cumprimento, catalogo): resposta pronta da equipe, sem gastar o modelo grande
-  if (decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts)) {
+  if (!apresentar && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts)) {
     const pronta = await respostaPronta({ instance: thread.instance, contact: pack.contact, block: pack.block, recent: pack.recent }).catch(() => undefined);
     if (pronta) {
       let text = pronta.text;

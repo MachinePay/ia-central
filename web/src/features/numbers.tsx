@@ -7,7 +7,8 @@ import { phone, timeAgo } from '../lib/format';
 import { toast, toastError } from '../lib/toast';
 import { Button, Card, cx, EmptyState, ErrorState, inputCls, Pill, Skeleton } from '../ui';
 
-type Rule = { reply: 'all' | 'selected'; auto: boolean };
+type Horario = { ativo: boolean; inicio: string; fim: string };
+type Rule = { reply: 'all' | 'selected'; auto: boolean; horario: Horario };
 type NumberInfo = {
   instance: string; role: string; state: string; persona: { name: string; about: string }; rule: Rule;
   profile: string; profileAt: string | null; styleMessages: number;
@@ -52,6 +53,7 @@ export function Numbers() {
               <Pill tone={ROLES[n.role]?.tone ?? 'default'}>{ROLES[n.role]?.l ?? n.role}</Pill>
               <Pill>{n.rule.reply === 'all' ? 'responde todos' : `${n.contacts.marked} marcados`}</Pill>
               <Pill tone={n.rule.auto ? 'coral' : 'default'}>{n.rule.auto ? 'manda sozinha' : 'rascunho'}</Pill>
+              <Pill>{n.rule.horario?.ativo ? `${n.rule.horario.inicio}–${n.rule.horario.fim}` : '24 h'}</Pill>
             </div>
           </button>
         ))}
@@ -107,6 +109,7 @@ function Detail({ n }: { n: NumberInfo }) {
         <Choice title="Quando a IA responde" value={n.rule.auto ? 'auto' : 'draft'} busy={saveRule.isPending} disabled={learning}
           options={[{ v: 'draft', l: 'Rascunho para mim', d: 'Chega para você aprovar antes (exceto contatos marcados "sozinha").' }, { v: 'auto', l: 'Manda sozinha', d: 'Para todos que ela responder neste número.' }]}
           onChange={(v) => saveRule.mutate({ ...n.rule, auto: v === 'auto' })} />
+        <HorarioIA n={n} busy={saveRule.isPending} disabled={learning} onSave={(horario) => saveRule.mutate({ ...n.rule, horario })} />
         {learning && <p className="text-[12px] text-amber md:col-span-3">Este número está só aprendendo: a IA não responde ninguém. As caixinhas já ficam valendo quando você mudar o papel para Pessoa ou Atendimento.</p>}
       </Card>
 
@@ -248,6 +251,39 @@ function ContactName({ r, onSaved }: { r: Row; onSaved: () => void }) {
 
 function Mini({ label, v }: { label: string; v: number }) {
   return <div><p className="tabular text-[22px] font-semibold leading-none">{v}</p><p className="mt-1 text-[11px] text-text-2">{label}</p></div>;
+}
+
+/** Horario da IA: 24 h ou so de um horario a outro (pode passar da meia-noite). */
+function HorarioIA({ n, busy, disabled, onSave }: { n: NumberInfo; busy: boolean; disabled: boolean; onSave: (h: Horario) => void }) {
+  const h = n.rule.horario ?? { ativo: false, inicio: '18:00', fim: '08:00' };
+  const [inicio, setInicio] = useState(h.inicio);
+  const [fim, setFim] = useState(h.fim);
+  useEffect(() => { setInicio(h.inicio); setFim(h.fim); }, [h.inicio, h.fim]);
+  const mudou = inicio !== h.inicio || fim !== h.fim;
+  return (
+    <div className={cx('md:col-span-3', disabled && 'opacity-50')}>
+      <p className="mb-2 text-[12px] font-semibold text-text-2">Horário da IA</p>
+      <div className="grid gap-1.5 sm:grid-cols-2">
+        {[{ v: false, l: '24 horas', d: 'Responde a qualquer hora.' }, { v: true, l: 'Só num horário', d: 'Fora dele a IA fica quieta e quem responde é a equipe. Na primeira resposta do turno ela se apresenta com o horário.' }].map((o) => (
+          <button key={String(o.v)} disabled={busy || disabled || o.v === h.ativo} onClick={() => onSave({ ativo: o.v, inicio, fim })}
+            className={cx('w-full rounded-[8px] border px-3 py-2 text-left transition', o.v === h.ativo ? 'border-cyan/60 bg-cyan/10' : 'cursor-pointer border-line hover:border-text-2/50')}>
+            <p className={cx('text-[13px] font-semibold', o.v === h.ativo && 'text-cyan')}>{o.l}</p>
+            <p className="text-[11px] text-text-2">{o.d}</p>
+          </button>
+        ))}
+      </div>
+      {h.ativo && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
+          <span className="text-text-2">Das</span>
+          <input type="time" value={inicio} onChange={(e) => setInicio(e.target.value)} disabled={busy || disabled} className={cx(inputCls, 'w-28')} />
+          <span className="text-text-2">às</span>
+          <input type="time" value={fim} onChange={(e) => setFim(e.target.value)} disabled={busy || disabled} className={cx(inputCls, 'w-28')} />
+          <Button size="sm" busy={busy} disabled={!mudou || !inicio || !fim || inicio === fim} onClick={() => onSave({ ativo: true, inicio, fim })}>Salvar horário</Button>
+          {inicio > fim && <span className="text-[12px] text-text-2">passa da meia-noite (ex.: noite e madrugada)</span>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Choice({ title, value, options, onChange, busy, disabled }: {

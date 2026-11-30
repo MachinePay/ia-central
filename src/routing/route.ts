@@ -3,7 +3,7 @@ import { isClosingMessage } from '../lib/closing.js';
 import { z } from 'zod';
 import { fill, loadPrompt } from '../agents/prompts.js';
 import type { Agent, Specialist } from '../domain/types.js';
-import { instanceRole, numberOf, numberRule } from '../lib/env.js';
+import { dentroDoHorario, instanceRole, numberOf, numberRule } from '../lib/env.js';
 import { addCost, costUsd, withFallback } from '../lib/llm.js';
 import { keys, redis } from '../lib/redis.js';
 import { fence } from '../lib/util.js';
@@ -59,6 +59,8 @@ export async function preRoute(p: ContextPack): Promise<RouteDecision | { action
   if (ofNumber) {
     const allowed = !!thread.ai_enabled;
     if (numberRule(num).reply === 'selected' && !allowed) return { action: 'SILENT', reason: 'contato nao marcado para a IA deste numero' };
+    // horario da IA neste numero (configurado na tela IAs): fora dele quem responde e a equipe
+    if (!dentroDoHorario(num)) { const h = numberRule(num).horario; return { action: 'SILENT', reason: `fora do horario da IA (${h.inicio} as ${h.fim})` }; }
     // numero de pessoa (Gabriel, Leo...): quem responde e sempre a propria pessoa
     if (instanceRole(num) === 'GABRIEL') return { action: 'AGENT', agent: 'GABRIEL', level: 1, reason: 'numero de pessoa', internalNote: '' };
   }

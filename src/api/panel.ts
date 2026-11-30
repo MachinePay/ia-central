@@ -755,7 +755,7 @@ export async function panelRoutes(app: FastifyInstance) {
     })); });
 
     api.put<{ Params: { instance: string } }>('/api/numbers/:instance/rule', async (req, reply) => {
-      const b = z.object({ reply: z.enum(['all', 'selected']), auto: z.boolean() }).safeParse(req.body);
+      const b = z.object({ reply: z.enum(['all', 'selected']), auto: z.boolean(), horario: z.object({ ativo: z.boolean(), inicio: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), fim: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }).optional() }).safeParse(req.body);
       if (!b.success) return bad(reply, 'Regra inválida.');
       if (!instanceRoles().has(req.params.instance)) return bad(reply, 'Número não encontrado.', 404);
       let all: Record<string, unknown> = {};

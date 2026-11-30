@@ -174,7 +174,10 @@ export function approvalInstance(): string | undefined {
   return undefined;
 }
 
-export type NumberRule = { reply: 'all' | 'selected'; auto: boolean };
+/** horario.ativo = false: 24 horas. Com horario: so responde de inicio a fim (pode passar da meia-noite, ex.: 18:00 as 08:00). */
+export type Horario = { ativo: boolean; inicio: string; fim: string };
+export type NumberRule = { reply: 'all' | 'selected'; auto: boolean; horario: Horario };
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** Para quem a IA de um numero responde e se manda sozinha. Padrao: pessoa = so os marcados; atendimento = todos. */
 export function numberRule(instance: string): NumberRule {
   let all: Record<string, Partial<NumberRule>> = {};
@@ -183,7 +186,36 @@ export function numberRule(instance: string): NumberRule {
   return {
     reply: r.reply === 'all' || r.reply === 'selected' ? r.reply : instanceRole(instance) === 'ATENDIMENTO' ? 'all' : 'selected',
     auto: !!r.auto,
+    horario: {
+      ativo: !!r.horario?.ativo,
+      inicio: HHMM.test(String(r.horario?.inicio)) ? String(r.horario!.inicio) : '08:00',
+      fim: HHMM.test(String(r.horario?.fim)) ? String(r.horario!.fim) : '18:00',
+    },
   };
+}
+
+/** Quando comecou o turno atual da IA (horario ligado), para saber se ela ja se apresentou nele. */
+export function inicioDoTurno(instance: string, agora = new Date()): Date | undefined {
+  const h = numberRule(instance).horario;
+  if (!h.ativo || h.inicio === h.fim) return undefined;
+  const tz = env.TIMEZONE || 'America/Sao_Paulo';
+  const [hh, mm] = agora.toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).split(':').map(Number);
+  const agoraMin = (hh % 24) * 60 + mm;
+  const iniMin = Number(h.inicio.slice(0, 2)) * 60 + Number(h.inicio.slice(3, 5));
+  // minutos desde o inicio do turno (se ainda nao chegou no inicio hoje, o turno comecou ontem)
+  const desde = (agoraMin - iniMin + 1440) % 1440;
+  return new Date(agora.getTime() - desde * 60_000 - agora.getSeconds() * 1000);
+}
+
+/** A IA deste numero esta no horario de responder agora? (24 h quando o horario nao esta ligado) */
+export function dentroDoHorario(instance: string, agora = new Date()): boolean {
+  const h = numberRule(instance).horario;
+  if (!h.ativo || h.inicio === h.fim) return true;
+  const [hh, mm] = agora.toLocaleTimeString('en-GB', { timeZone: env.TIMEZONE || 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hour12: false }).split(':').map(Number);
+  const min = (hh % 24) * 60 + mm;
+  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const ini = toMin(h.inicio), fim = toMin(h.fim);
+  return ini < fim ? min >= ini && min < fim : min >= ini || min < fim; // passa da meia-noite
 }
 
 /** E-mail ligado a cada numero. */
