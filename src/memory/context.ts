@@ -74,3 +74,14 @@ export function historyText(recent: Message[]): string {
     .map((m) => `${m.direction === 'INBOUND' ? 'CLIENTE' : senderLabel(m.sender) || 'BOT'}: ${maskSensitive(m.content).slice(0, 500)}`)
     .join('\n');
 }
+
+/**
+ * Contato pessoal (amigo, familia) conversa curto e informal. Mas se ele esta comprando (frete, cadastro, orcamento),
+ * vira atendimento: resposta completa com valores, como para qualquer cliente.
+ */
+export function isPersonalChat(role: string | null | undefined, facts: unknown, log?: Array<{ tool: string }>): boolean {
+  if (role !== 'PESSOAL') return false;
+  const f = (facts ?? {}) as Record<string, unknown>;
+  if (['login_confirmado_girakids', 'login_confirmado_primeplush', 'contas_girakids', 'frete_pendente', 'orcamento_girakids'].some((k) => f[k])) return false;
+  return !(log ?? []).some((l) => /^(girakids_|primeplush_|catalogo_|login_cliente|frete_)/.test(l.tool));
+}

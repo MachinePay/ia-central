@@ -52,6 +52,18 @@ export async function deliver(i: DeliverInput): Promise<'DRAFT' | 'QUEUED'> {
  * Com numero da IA (central): sai dele para o Gabriel. Sem ele: cai no "Voce" do proprio numero da conversa
  * (o numero manda para si mesmo). Sem numero conhecido: vai para o Gabriel pelo numero das aprovacoes.
  */
+/**
+ * Avisa a pessoa dona deste numero (ex.: o Joao, no numero "joao"). Hoje vai na conversa "Você" do proprio numero;
+ * quando o Maestro tiver numero proprio (instancia CENTRAL), sai do Maestro para o celular dessa pessoa.
+ */
+export async function notifyInstanceOwner(instance: string, text: string): Promise<string | undefined> {
+  const inst = numberOf(instance);
+  const self = await ownPhone(inst).catch(() => undefined);
+  if (!self) return notifyGabriel(text, inst);
+  const central = centralInstance();
+  return sendText(central ?? inst, self, text);
+}
+
 export async function notifyGabriel(text: string, instance?: string): Promise<string | undefined> {
   const central = centralInstance();
   if (central && env.GABRIEL_PERSONAL_PHONE) return sendText(central, env.GABRIEL_PERSONAL_PHONE, text);

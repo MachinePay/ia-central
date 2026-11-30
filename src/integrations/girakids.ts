@@ -157,12 +157,17 @@ export async function cotarFrete(cep: string, itens: ItemPedido[]) {
   const r = await girakids<{ opcoes: Array<{ metodo: string; nome: string; valor: number; prazoDias: number | null; disponivel: boolean; motivo?: string }>; pesoGramas: number }>(
     '/checkout/frete', { method: 'POST', body: { cep: cep.replace(/\D/g, ''), itens: resolved } },
   );
+  // o sistema ja escolhe pelo peso (leve: Correios; pesado: transportadora): a IA oferece so o que veio disponivel
+  const outra = (o: { metodo: string; nome: string }) => /outra/i.test(o.nome) || /OUTRA/i.test(o.metodo);
+  const disponiveis = (r.opcoes ?? []).filter((o) => o.disponivel && !outra(o));
   return {
     subtotal_produtos: brl(subtotal),
     peso: `${((r.pesoGramas ?? 0) / 1000).toFixed(1)} kg`,
-    opcoes: (r.opcoes ?? []).map((o) => o.disponivel
-      ? `${o.nome}: ${o.valor ? brl(o.valor) : 'sem custo'}${o.prazoDias ? ` · ${o.prazoDias} dias úteis` : ''}${o.valor ? ` · total com produtos ${brl(subtotal + o.valor)}` : ''}`
-      : `${o.nome}: indisponível (${o.motivo ?? 'sem cotação'})`),
+    ofereca: disponiveis.map((o) => /retir/i.test(o.nome) || /RETIR/i.test(o.metodo)
+      ? `${o.nome}: sem custo`
+      : `${o.nome}: ${o.valor ? brl(o.valor) : 'sem custo'}${o.prazoDias ? ` · ${o.prazoDias} dias úteis` : ''}${o.valor ? ` · total com produtos ${brl(subtotal + o.valor)}` : ''}`),
+    regra: 'Ofereça ao cliente só as opções de "ofereca", com valor e total (o sistema já escolheu Correios ou transportadora pelo peso da caixa). '
+      + 'Se o cliente quiser outra transportadora (uma que ele indica ou que não está na lista), NÃO invente valor: chame frete_outra_transportadora.',
   };
 }
 

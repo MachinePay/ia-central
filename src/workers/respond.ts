@@ -15,7 +15,7 @@ import { enqueueRespond, summarizeQueue } from '../lib/queues.js';
 import { acquireLock, keys, redis, releaseLock } from '../lib/redis.js';
 import { ASKS_BOT, checkOutput, isSmallTalk } from '../guardrails/output.js';
 import { INTIMATE_RE } from '../memory/persona.js';
-import { buildContext } from '../memory/context.js';
+import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary } from '../memory/style.js';
 import { summarizeThread } from '../memory/summarize.js';
 import { route, switchLimitReached, type RouteDecision } from '../routing/route.js';
@@ -163,8 +163,8 @@ async function respond(threadId: string, started: number) {
     intimateAllowed: INTIMATE_RE.test(pack.contact.treatment ?? '') || pack.recent.some((m) => m.sender === 'HUMAN' && INTIMATE_RE.test(m.content)),
     didAction: (result?.ctx.log ?? []).some((l) => /^(girakids_(orcamento|aprovar_orcamento)|primeplush_(orcamento|fechar_pedido))$/.test(l.tool) && !(l.output as any)?.erro && !(l.output as any)?.error),
     clientAskedBot: ASKS_BOT.test(pack.blockText), shortClient: pack.block.every((m) => isSmallTalk(m.content)),
-    personal: pack.contact.role === 'PESSOAL',
-    vocab: pack.contact.role === 'PESSOAL' ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
+    personal: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log),
+    vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
   });
   if (check.blocked) {
     await notifyGabriel(`🛑 Resposta bloqueada pelo verificador (${agent}) para ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email}: ${check.issues.join('; ')}\n\nRascunho: ${reply}`, thread.instance).catch(() => undefined);

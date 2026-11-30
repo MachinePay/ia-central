@@ -1,7 +1,7 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { requestApproval, NEUTRAL_REPLY, type ApprovalAction } from '../approvals/approvals.js';
-import { notifyGabriel } from '../delivery.js';
+import { notifyGabriel, notifyInstanceOwner } from '../delivery.js';
 import { recentMessages, saveOutbound, setThread } from '../domain/repo.js';
 import { sendText } from '../channels/whatsapp/evolution.js';
 import type { Agent, Contact, Specialist, Thread } from '../domain/types.js';
@@ -253,6 +253,26 @@ Dá para trocar a senha no site depois.`;
       description: 'Calcula o frete da Girakids AGORA (PAC, SEDEX, Braspress, retirada grátis na loja) para o CEP e os itens (produto = SKU ou nome do catálogo, pacotes = quantidade de pacotes). Use assim que tiver o CEP; não peça rua e número para cotar.',
       inputSchema: z.object({ cep: z.string().min(8), itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).min(1) }),
       execute: wrap(ctx, 'girakids_frete', async ({ cep, itens }) => cotarFrete(cep, itens)),
+    }),
+    frete_outra_transportadora: tool({
+      description: 'Quando o cliente quer cotar o frete com outra transportadora (não as opções que o sistema deu). Deixa pendente e avisa o João (a pessoa) para cotar e responder. Depois diga ao cliente só que vai cotar e já retorna.',
+      inputSchema: z.object({
+        transportadora: z.string().max(80).optional().describe('a transportadora que o cliente pediu, se ele disse'),
+        cep: z.string().optional(),
+        itens: z.string().max(300).describe('o que vai no pedido, ex.: "1 pct Bolinha 32mm 001, 1 pct Minecraft 1” 3D"'),
+        observacao: z.string().max(300).optional(),
+      }),
+      execute: wrap(ctx, 'frete_outra_transportadora', async ({ transportadora, cep, itens, observacao }) => {
+        const who = ctx.contact.name ?? ctx.contact.phone ?? ctx.contact.email;
+        await setFact('frete_pendente', { transportadora: transportadora ?? null, cep: cep ?? null, desde: new Date().toISOString() });
+        const msg = `🚚 Frete pendente: ${who}${ctx.contact.phone ? ` (${ctx.contact.phone})` : ''} quer cotar com ${transportadora ? `a transportadora ${transportadora}` : 'outra transportadora'}.`
+          + `\nItens: ${itens}${cep ? `\nCEP: ${cep}` : ''}${observacao ? `\nObs.: ${observacao}` : ''}`
+          + '\nCota e responde o cliente, por favor.';
+        const sent = await notifyInstanceOwner(ctx.thread.instance, msg).then(() => true).catch(() => false);
+        return sent
+          ? { ok: true, note: 'João avisado. Diga ao cliente só que vai cotar com essa transportadora e já retorna (sem valor nem prazo).' }
+          : { ok: false, note: 'Não consegui avisar o João agora. Diga ao cliente que vai cotar e retorna, e use avisar_dono.' };
+      }),
     }),
     girakids_orcamento: tool({
       description: `Monta um ORÇAMENTO no sistema da Girakids (não é pedido ainda). Use quando o cliente (ou o dono) quiser comprar ou pedir preço fechado.

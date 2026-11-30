@@ -3,7 +3,7 @@ import type { Specialist } from '../domain/types.js';
 import { env, numberOf, personaFor, setting } from '../lib/env.js';
 import { withFallback } from '../lib/llm.js';
 import { nowLabel } from '../lib/util.js';
-import { companiesText, contactProfile, toModelMessages, type ContextPack } from '../memory/context.js';
+import { companiesText, contactProfile, isPersonalChat, toModelMessages, type ContextPack } from '../memory/context.js';
 import { knowledgeFor, ownMessagesTo, styleFor } from '../memory/style.js';
 import { toolsFor, type ToolCtx } from '../tools/index.js';
 import { fill, loadPrompt } from './prompts.js';
@@ -61,7 +61,7 @@ ${pack.thread.summary}` : '(conversa nova)',
     INTERNAL_NOTE: internalNote || '(nenhuma)',
   });
   // contato pessoal (amigo, familia, namorada): conversa, nao atendimento; ancora nas mensagens reais para essa pessoa
-  if (pack.contact.role === 'PESSOAL') {
+  if (isPersonalChat(pack.contact.role, pack.thread.facts)) {
     const own = await ownMessagesTo(pack.thread.id).catch(() => [] as string[]);
     const personal = fill(loadPrompt('pessoal'), {
       OWN_MESSAGES: own.length ? own.map((l) => `- ${l.slice(0, 200)}`).join('\n') : '(ainda nenhuma: escreva curto e simples)',
