@@ -117,6 +117,7 @@ export async function checkOutput(o: {
     issues.push('passa procedimento sem ter consultado a base: troque por perguntas de diagnóstico ou diga que vai verificar com a engenharia');
   }
   if (o.channel === 'WHATSAPP' && o.text.length > WA_MAX_CHARS) issues.push(`longo demais para WhatsApp: no máximo ${WA_MAX_CHARS} caracteres`);
+  if (/\b(pedido|or[cç]amento|id)\s*(n[º°o]\.?|n[uú]mero|#)?\s*\d{3,}\b|^\s*(ok\s*)?o\s+\d{4,}\b/im.test(o.text)) issues.push('cita número de pedido, orçamento ou ID: tire o número e fale como gente (ex.: "seu pedido"), simpático e vendedor');
   if (pareceIngles(o.text)) issues.push('está em inglês (ou mistura inglês): reescreva TUDO em português do Brasil, do jeito simples de quem escreveu');
   if (TECNICO_RE.test(o.text)) issues.push('tem mensagem de erro ou texto técnico de sistema: tire isso e diga em português simples o que vai fazer (ex.: "vou ver aqui e já te falo")');
   if (!issues.length) return { text: o.text, issues, blocked: false };

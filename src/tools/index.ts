@@ -338,7 +338,7 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         const enviado = /enviad[oa] ao cliente/.test(pg);
         return {
           ok: true, pedido: r.resumo, pdf: r.pdf, pagamento: pg,
-          orientacao: `Confirme ao cliente o número do pedido e o total${r.pdf?.startsWith('PDF do pedido enviado') ? ', diga que mandou o PDF aqui no WhatsApp' : ''}`
+          orientacao: `Confirme ao cliente, de forma simpática e agradecendo a compra, que o pedido foi feito e o total (sem número de pedido)${r.pdf?.startsWith('PDF do pedido enviado') ? ', e diga que mandou o PDF aqui no WhatsApp' : ''}`
             + (!enviado ? `. O pagamento NÃO foi enviado (${pg || 'sem link'}): diga que o comercial manda o link de pagamento e use avisar_dono.`
               : pg.startsWith('chave PIX') ? '. A chave PIX JÁ FOI ENVIADA nesta conversa: não repita a chave; peça o comprovante assim que pagar, que você já dá baixa para a expedição.'
               : '. O pagamento JÁ FOI ENVIADO nesta conversa (link ou PIX copia e cola, com o valor final): não repita o link nem o código; diga que é só pagar por ali e que a confirmação é automática.'),

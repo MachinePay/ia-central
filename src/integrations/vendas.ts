@@ -68,13 +68,13 @@ export async function fecharPedido(orcamentoId: string, quem: { cliente?: string
     };
     if ((forma === 'CREDITO_ONLINE' || forma === 'DEBITO_ONLINE') && completo?.pagamentoLink) {
       pagamento = await (async () => {
-        await mandar(`Link para pagar o pedido ${completo.numeroFormatado ?? pedido.numero} no ${formaLabel(forma, completo.parcelasCartao).replace(' (link)', '')}: ${total}
+        await mandar(`Segue o link para pagamento no ${formaLabel(forma, completo.parcelasCartao).replace(' (link)', '')}: ${total}
 ${completo.pagamentoLink}`, 'link');
         return `link de pagamento (${formaLabel(forma, completo.parcelasCartao)}, ${total}) enviado ao cliente`;
       })().catch((e) => `link de pagamento não foi enviado (${String((e as Error).message ?? e).slice(0, 120)})`);
     } else if (forma === 'PIX_ONLINE' && completo?.pagamentoQrCode) {
       pagamento = await (async () => {
-        await mandar(`PIX do pedido ${completo.numeroFormatado ?? pedido.numero}: ${total}. Copie o código abaixo e cole no app do banco (PIX copia e cola); o pagamento é confirmado sozinho.`, 'pix-info');
+        await mandar(`Segue o PIX copia e cola, no valor de ${total}. É só copiar o código abaixo e colar no app do banco, que o pagamento é confirmado sozinho.`, 'pix-info');
         await mandar(String(completo.pagamentoQrCode), 'pix');
         return `PIX copia e cola de ${total} enviado ao cliente (confirma sozinho quando pagar)`;
       })().catch((e) => `PIX copia e cola não foi enviado (${String((e as Error).message ?? e).slice(0, 120)})`);
