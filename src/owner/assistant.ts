@@ -351,19 +351,20 @@ function tools(log: string[], here: string, where?: Where) {
       description: `Monta um orçamento na Girakids a pedido do dono (ele está pedindo para tirar um pedido para um cliente).
 itens: produto = SKU ou nome do catálogo (confira com girakids_catalogo) e pacotes = quantidade de PACOTES.
 cliente: nome e telefone; CPF/CNPJ e endereço se ele disser (para virar pedido o CPF/CNPJ é obrigatório).
-entrega: RETIRAR_LOCAL, TRANSPORTADORA, PAC ou SEDEX. pagamento: PIX_ONLINE, CREDITO_LINK, BOLETO, TRANSFERENCIA ou A_DEFINIR.
+entrega: RETIRAR_LOCAL, TRANSPORTADORA, PAC ou SEDEX. pagamento: PIX_ONLINE (PIX), DEBITO_ONLINE (débito por link), CREDITO_ONLINE (crédito por link, com parcelas 1 a 12; a taxa entra no total), ou BOLETO, TRANSFERENCIA, CREDITO_LINK, A_DEFINIR se o dono pedir. Ao fechar, o link ou o PIX copia e cola vai ao cliente com o valor final.
 mandar_para_cliente: true manda o resumo ao cliente pelo WhatsApp do João (o vendedor). Mostre o resumo ao dono e pergunte se fecha o pedido.`,
       inputSchema: z.object({
         itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).min(1),
         cliente: z.object({ nome: z.string().min(2), telefone: z.string().optional(), documento: z.string().optional(), email: z.string().optional(), cep: z.string().optional(), rua: z.string().optional(), numero: z.string().optional(), complemento: z.string().optional(), bairro: z.string().optional(), cidade: z.string().optional(), estado: z.string().optional() }),
         entrega: z.enum(['RETIRAR_LOCAL', 'TRANSPORTADORA', 'PAC', 'SEDEX']).optional(),
-        pagamento: z.enum(['PIX_ONLINE', 'CREDITO_LINK', 'BOLETO', 'TRANSFERENCIA', 'A_DEFINIR']).optional(),
+        pagamento: z.enum(['PIX_ONLINE', 'DEBITO_ONLINE', 'CREDITO_ONLINE', 'CREDITO_LINK', 'BOLETO', 'TRANSFERENCIA', 'A_DEFINIR']).optional(),
+        parcelas: z.number().int().min(1).max(12).optional().describe('só no crédito'),
         observacoes: z.string().max(500).optional(),
         mandar_para_cliente: z.boolean().optional(),
         cliente_id: z.string().optional().describe('id do cadastro achado com girakids_buscar_cliente: o pedido cai na conta dele'),
       }),
-      execute: async ({ itens, cliente, entrega, pagamento, observacoes, mandar_para_cliente, cliente_id }) => {
-        const r = await montarOrcamento({ itens, cliente, clienteId: cliente_id, entrega, pagamento, observacoes, via: `pedido de ${personaFor(here).name}` });
+      execute: async ({ itens, cliente, entrega, pagamento, parcelas, observacoes, mandar_para_cliente, cliente_id }) => {
+        const r = await montarOrcamento({ itens, cliente, clienteId: cliente_id, entrega, pagamento, parcelas, observacoes, via: `pedido de ${personaFor(here).name}` });
         if ('erro' in r) return r;
         let enviado = '';
         if (mandar_para_cliente) {
@@ -375,7 +376,7 @@ mandar_para_cliente: true manda o resumo ao cliente pelo WhatsApp do João (o ve
             enviado = `mandado ao cliente pelo WhatsApp de ${personaFor(vendedor).name}`;
           }
         }
-        return { ok: done(`orçamento criado: ${r.resumo}${enviado ? ` · ${enviado}` : ''}`), orcamento_id: r.orcamento.id, proximo: 'Pergunte ao dono se fecha o pedido; só então use girakids_fechar_pedido.' };
+        return { ok: done(`orçamento criado: ${r.resumo}${enviado ? ` · ${enviado}` : ''}`), orcamento_id: r.orcamento.id, opcoes_pagamento: r.opcoes_pagamento, proximo: 'Pergunte ao dono se fecha o pedido; só então use girakids_fechar_pedido.' };
       },
     }),
     girakids_fechar_pedido: tool({

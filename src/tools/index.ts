@@ -11,7 +11,7 @@ import { clip } from '../lib/util.js';
 import type { Company } from '../memory/context.js';
 import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
-import { buscarContaCliente, catalogo, COMO_PEDIR, contaLinha, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
+import { buscarContaCliente, catalogo, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
@@ -278,32 +278,54 @@ Dá para trocar a senha no site depois.`;
       description: `Monta um ORÇAMENTO no sistema da Girakids (não é pedido ainda). Use quando o cliente (ou o dono) quiser comprar ou pedir preço fechado.
 Itens: produto = SKU ou nome exato do catálogo (consulte catalogo_girakids antes) e pacotes = quantidade de PACOTES.
 Cliente: nome; telefone (sem dizer, usa o desta conversa); CPF/CNPJ e endereço se já tiver (para virar pedido o CPF/CNPJ é obrigatório).
-entrega: RETIRAR_LOCAL, TRANSPORTADORA, PAC ou SEDEX. pagamento: PIX_ONLINE, CREDITO_LINK, BOLETO, TRANSFERENCIA, A_DEFINIR (combinar).
-Depois mande ao cliente o resumo (itens, total) e pergunte se aprova. Só gere o pedido com girakids_aprovar_orcamento depois de um "sim/pode fechar/aprovado" claro.`,
+entrega: RETIRAR_LOCAL, TRANSPORTADORA, PAC ou SEDEX.
+pagamento (obrigatório; só por link, nada de boleto, transferência ou "a combinar"): PIX_ONLINE (PIX), DEBITO_ONLINE (cartão de débito) ou CREDITO_ONLINE (cartão de crédito, com parcelas de 1 a 12). A taxa do cartão entra no total do orçamento.
+Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, no débito e no crédito de 1x a 12x). Depois mande ao cliente o resumo e pergunte se aprova. Só gere o pedido com girakids_aprovar_orcamento depois de um "sim/pode fechar/aprovado" claro.`,
       inputSchema: z.object({
         itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).min(1),
         cliente: z.object({ nome: z.string().min(2), telefone: z.string().optional(), documento: z.string().optional(), email: z.string().optional(), cep: z.string().optional(), rua: z.string().optional(), numero: z.string().optional(), complemento: z.string().optional(), bairro: z.string().optional(), cidade: z.string().optional(), estado: z.string().optional() }),
         entrega: z.enum(['RETIRAR_LOCAL', 'TRANSPORTADORA', 'PAC', 'SEDEX']).optional(),
-        pagamento: z.enum(['PIX_ONLINE', 'CREDITO_LINK', 'BOLETO', 'TRANSFERENCIA', 'A_DEFINIR']).optional(),
+        pagamento: z.enum(['PIX_ONLINE', 'DEBITO_ONLINE', 'CREDITO_ONLINE']),
+        parcelas: z.number().int().min(1).max(12).optional().describe('só no crédito: em quantas vezes o cliente quer pagar'),
         observacoes: z.string().max(500).optional(),
       }),
-      execute: wrap(ctx, 'girakids_orcamento', async ({ itens, cliente, entrega, pagamento, observacoes }) => {
+      execute: wrap(ctx, 'girakids_orcamento', async ({ itens, cliente, entrega, pagamento, parcelas, observacoes }) => {
         const conta = (ctx.contact.logins as any)?.girakids;
         if (!conta) return { erro: 'Antes do orçamento identifique o login do cliente: use login_cliente (sistema girakids, acao ver).' };
         if (!facts().login_confirmado_girakids) return { erro: `Antes do orçamento confirme o cadastro: pergunte "seu login é ${loginDe(conta)}?" e chame login_cliente acao confirmar.` };
         // nome, documento e e-mail vem da conta confirmada (nunca de outra pessoa citada na conversa); endereco pode ser o novo que o cliente passou
         const r = await montarOrcamento({
-          itens, entrega, pagamento, observacoes, via: `WhatsApp ${ctx.thread.instance}`, clienteId: conta.id,
+          itens, entrega, pagamento, parcelas, observacoes, via: `WhatsApp ${ctx.thread.instance}`, clienteId: conta.id,
           cliente: { ...cliente, nome: conta.nome, documento: conta.documento ?? undefined, email: conta.email && !/sememail/i.test(conta.email) ? conta.email : undefined, telefone: cliente.telefone ?? ctx.contact.phone ?? undefined },
         });
         if ('erro' in r) return r;
         await setFact('orcamento_girakids', r.orcamento.id);
         await setFact('orcamento_girakids_conta', conta.id);
-        return { ok: true, orcamento_id: r.orcamento.id, resumo: r.resumo, proximo_passo: 'Mande o resumo ao cliente e pergunte se aprova. Se aprovar, use girakids_aprovar_orcamento.' };
+        const semParcelas = pagamento === 'CREDITO_ONLINE' && !parcelas;
+        return {
+          ok: true, orcamento_id: r.orcamento.id, resumo: r.resumo, opcoes_pagamento: r.opcoes_pagamento,
+          proximo_passo: semParcelas
+            ? 'O cliente quer crédito mas não disse em quantas vezes: pergunte, mostrando o total e o valor da parcela de algumas opções de opcoes_pagamento (ex.: 1x, 3x, 6x, 10x, 12x), e troque com girakids_trocar_pagamento. Só então pergunte se pode fechar.'
+            : 'Mande o resumo ao cliente (com o total já com a taxa, se for cartão) e pergunte se aprova. Se ele quiser outra forma ou outro número de parcelas, use girakids_trocar_pagamento. Se aprovar, use girakids_aprovar_orcamento.',
+        };
+      }),
+    }),
+    girakids_trocar_pagamento: tool({
+      description: 'Troca a forma de pagamento ou o número de parcelas do orçamento da Girakids (PIX, débito ou crédito de 1 a 12x). O total é recalculado com a taxa do cartão. Sem orcamento_id usa o último orçamento desta conversa.',
+      inputSchema: z.object({
+        orcamento_id: z.string().optional(),
+        pagamento: z.enum(['PIX_ONLINE', 'DEBITO_ONLINE', 'CREDITO_ONLINE']),
+        parcelas: z.number().int().min(1).max(12).optional().describe('só no crédito'),
+      }),
+      execute: wrap(ctx, 'girakids_trocar_pagamento', async ({ orcamento_id, pagamento, parcelas }) => {
+        const id = orcamento_id ?? (ctx.thread.facts as any)?.orcamento_girakids;
+        if (!id) return { erro: 'Não há orçamento nesta conversa. Monte um com girakids_orcamento.' };
+        const o = await trocarPagamento(id, pagamento, parcelas);
+        return { ok: true, orcamento_id: id, resumo: resumoPedido(o), opcoes_pagamento: await opcoesPagamento(o).catch(() => []), proximo_passo: 'Mande o total novo ao cliente e pergunte se pode fechar.' };
       }),
     }),
     girakids_aprovar_orcamento: tool({
-      description: 'Transforma o orçamento da Girakids em PEDIDO e avisa o comercial. Só use depois que o cliente aprovou claramente o resumo nesta conversa. Sem orcamento_id usa o último orçamento desta conversa. O PDF do pedido (o mesmo do sistema da Girakids) e, se for PIX, a chave PIX vão sozinhos para o cliente.',
+      description: 'Transforma o orçamento da Girakids em PEDIDO e avisa o comercial. Só use depois que o cliente aprovou claramente o resumo nesta conversa. Sem orcamento_id usa o último orçamento desta conversa. O PDF do pedido (o mesmo do sistema da Girakids) e o pagamento vão sozinhos para o cliente: o link do cartão (crédito ou débito) ou o PIX copia e cola, já com o valor final (produtos + frete + taxa).',
       inputSchema: z.object({ orcamento_id: z.string().optional(), pix: z.boolean().optional().describe('true se o cliente vai pagar no PIX') }),
       execute: wrap(ctx, 'girakids_aprovar_orcamento', async ({ orcamento_id, pix }) => {
         const id = orcamento_id ?? (ctx.thread.facts as any)?.orcamento_girakids;
@@ -312,11 +334,14 @@ Depois mande ao cliente o resumo (itens, total) e pergunte se aprova. Só gere o
         if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== facts().login_confirmado_girakids) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
         const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined, threadId: ctx.thread.id, pix });
         await setFact('login_confirmado_girakids', null); // proximo pedido: pergunta o login de novo
-        const pixOk = !!r.pix?.startsWith('chave PIX');
+        const pg = r.pagamento ?? '';
+        const enviado = /enviad[oa] ao cliente/.test(pg);
         return {
-          ok: true, pedido: r.resumo, pdf: r.pdf, pix: r.pix,
+          ok: true, pedido: r.resumo, pdf: r.pdf, pagamento: pg,
           orientacao: `Confirme ao cliente o número do pedido e o total${r.pdf?.startsWith('PDF do pedido enviado') ? ', diga que mandou o PDF aqui no WhatsApp' : ''}`
-            + (pixOk ? '. A chave PIX JÁ FOI ENVIADA nesta conversa: NÃO pergunte se pode mandar o PIX e não repita a chave; só peça para mandar o comprovante assim que pagar, que você já dá baixa para a expedição.' : '. Pagamento que não seja PIX: diga que o comercial segue com o pagamento.'),
+            + (!enviado ? `. O pagamento NÃO foi enviado (${pg || 'sem link'}): diga que o comercial manda o link de pagamento e use avisar_dono.`
+              : pg.startsWith('chave PIX') ? '. A chave PIX JÁ FOI ENVIADA nesta conversa: não repita a chave; peça o comprovante assim que pagar, que você já dá baixa para a expedição.'
+              : '. O pagamento JÁ FOI ENVIADO nesta conversa (link ou PIX copia e cola, com o valor final): não repita o link nem o código; diga que é só pagar por ali e que a confirmação é automática.'),
         };
       }),
     }),

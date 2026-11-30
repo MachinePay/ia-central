@@ -126,12 +126,12 @@ export async function acharProduto(ref: string): Promise<GkProduto | { varios: s
   return varios ? { varios } : undefined;
 }
 
-export type PedidoResumo = { id: string; numero: number; tipo: string; total: number; subtotal?: number; frete?: number; itens: Array<{ nome: string; quantidade: number; unidadesPacote: number; precoUnitario: number; total: number }> };
+export type PedidoResumo = { id: string; numero: number; tipo: string; total: number; subtotal?: number; frete?: number; taxas?: number; formaPagamento?: string; parcelasCartao?: number | null; itens: Array<{ nome: string; quantidade: number; unidadesPacote: number; precoUnitario: number; total: number }> };
 
-export async function criarOrcamento(o: { itens: Array<{ produtoId: string; quantidade: number }>; cliente: ClientePedido; clienteId?: string; metodoEnvio?: string; formaPagamento?: string; observacoes?: string }): Promise<PedidoResumo> {
+export async function criarOrcamento(o: { itens: Array<{ produtoId: string; quantidade: number }>; cliente: ClientePedido; clienteId?: string; metodoEnvio?: string; formaPagamento?: string; parcelasCartao?: number; observacoes?: string }): Promise<PedidoResumo> {
   return girakids<PedidoResumo>('/orcamentos', { method: 'POST', body: {
     itens: o.itens, cliente: o.cliente, ...o.cliente, clienteId: o.clienteId || undefined, // conta do cliente no site: o pedido aparece na conta dele
-    metodoEnvio: o.metodoEnvio || undefined, formaPagamento: o.formaPagamento || 'A_DEFINIR',
+    metodoEnvio: o.metodoEnvio || undefined, formaPagamento: o.formaPagamento || 'A_DEFINIR', parcelasCartao: o.parcelasCartao || undefined,
     observacoes: o.observacoes ?? 'Orçamento feito pela IA (WhatsApp).',
   } });
 }
@@ -140,7 +140,53 @@ export const gerarPedido = (orcamentoId: string) => girakids<PedidoResumo>(`/orc
 
 export function resumoPedido(p: PedidoResumo): string {
   const itens = (p.itens ?? []).map((i) => `${i.quantidade} pct ${i.nome} (${i.unidadesPacote} un) = ${brl(Number(i.total))}`).join('; ');
-  return `${p.tipo === 'ORCAMENTO' ? 'Orçamento' : 'Pedido'} nº ${p.numero}: ${itens}${p.frete ? ` + frete ${brl(Number(p.frete))}` : ''} · total ${brl(Number(p.total))}`;
+  const taxa = Number(p.taxas ?? 0);
+  const forma = formaLabel(p.formaPagamento, p.parcelasCartao);
+  const parcelas = p.formaPagamento === 'CREDITO_ONLINE' && (p.parcelasCartao ?? 1) > 1 ? ` (${p.parcelasCartao}x de ${brl(Number(p.total) / Number(p.parcelasCartao))})` : '';
+  return `${p.tipo === 'ORCAMENTO' ? 'Orçamento' : 'Pedido'} nº ${p.numero}: ${itens}${p.frete ? ` + frete ${brl(Number(p.frete))}` : ''}`
+    + `${taxa > 0 ? ` + taxa do cartão ${brl(taxa)}` : ''} · total ${brl(Number(p.total))}${parcelas}${forma ? ` · pagamento: ${forma}` : ''}`;
+}
+
+// ------------------------------------------------------------------ pagamento por link (PIX, debito e credito)
+/** Formas que o Joao vende: tudo por link (cobranca online da Girakids, hoje pela SumUp). */
+export type FormaLink = 'PIX_ONLINE' | 'CREDITO_ONLINE' | 'DEBITO_ONLINE';
+export const FORMAS_LINK: FormaLink[] = ['PIX_ONLINE', 'CREDITO_ONLINE', 'DEBITO_ONLINE'];
+
+export function formaLabel(forma?: string, parcelas?: number | null): string {
+  if (forma === 'PIX_ONLINE') return 'PIX';
+  if (forma === 'DEBITO_ONLINE') return 'cartão de débito (link)';
+  if (forma === 'CREDITO_ONLINE') return `cartão de crédito em ${parcelas || 1}x (link)`;
+  return forma && forma !== 'A_DEFINIR' ? forma.toLowerCase().replace(/_/g, ' ') : '';
+}
+
+// mesma tabela padrao do sistema da Girakids (src/utils/formasPagamento.js); a configurada la tem prioridade
+const TAXAS_CREDITO_PADRAO: Record<number, number> = { 1: 3.15, 2: 4.39, 3: 5.19, 4: 5.99, 5: 6.79, 6: 7.59, 7: 8.39, 8: 9.19, 9: 9.99, 10: 10.79, 11: 11.59, 12: 12.39 };
+const arred = (n: number) => Math.round(n * 100) / 100;
+
+export async function taxasPagamento(): Promise<{ credito: Record<number, number>; debito: number }> {
+  const r = await girakids<any>('/checkout/opcoes').catch(() => null);
+  const credito = { ...TAXAS_CREDITO_PADRAO };
+  for (const [k, v] of Object.entries(r?.taxasCartao ?? {})) if (Number(k) >= 1 && Number(k) <= 12 && v != null && !Number.isNaN(Number(v))) credito[Number(k)] = Number(v);
+  const deb = r?.formas?.find((f: any) => f.codigo === 'DEBITO_ONLINE')?.taxa;
+  return { credito, debito: deb != null ? Number(deb) : 0.85 };
+}
+
+/** Total de cada forma de pagamento para o mesmo pedido (a taxa entra no valor do link). */
+export async function opcoesPagamento(p: PedidoResumo): Promise<string[]> {
+  const base = arred(Number(p.total) - Number(p.taxas ?? 0));
+  const t = await taxasPagamento();
+  const comTaxa = (pct: number) => arred(base + arred((base * pct) / 100));
+  const linhas = [`PIX: ${brl(base)}`, `Débito: ${brl(comTaxa(t.debito))}`];
+  for (let n = 1; n <= 12; n++) {
+    const total = comTaxa(t.credito[n]);
+    linhas.push(n === 1 ? `Crédito à vista (1x): ${brl(total)}` : `Crédito ${n}x de ${brl(total / n)} (total ${brl(total)})`);
+  }
+  return linhas;
+}
+
+/** Troca a forma de pagamento (e as parcelas) de um orcamento: o total e recalculado pela Girakids com a taxa. */
+export async function trocarPagamento(id: string, forma: string, parcelas?: number): Promise<PedidoResumo> {
+  return girakids<PedidoResumo>(`/pedidos/${id}/forma-pagamento`, { method: 'PUT', body: { formaPagamento: forma, parcelasCartao: forma === 'CREDITO_ONLINE' ? parcelas || 1 : undefined } });
 }
 
 /** Frete pelo sistema da Girakids (Correios PAC/SEDEX, Braspress, retirada, transportadora) para os itens e o CEP. */
