@@ -112,7 +112,7 @@ export async function checkOutput(o: {
     if (strange.length) issues.push(`usa palavras que você nunca usa (${strange.slice(0, 8).join(', ')}): troque por palavras simples do seu dia a dia ou tire a frase`);
   }
   const figs = unsupportedFigures(o.text, evidence);
-  if (figs.length) issues.push(`cita valores, prazos ou especificações que não vieram de ferramenta nem de aprovação (${figs.join(', ')}): remova esses valores e diga uma vez só, no fim, que vai confirmar (nunca repita "vou confirmar" item por item)`);
+  if (figs.length) issues.push(`cita valores, prazos ou especificações que não vieram de ferramenta nem de aprovação (${figs.join(', ')}): tire só esses valores e deixe o resto da mensagem como está. Não acrescente "vou confirmar", "vou verificar" nem nenhuma promessa ou ação nova que não estava na mensagem`);
   if (o.agent === 'CLARA' && !o.kbConsulted && /(\n\s*\d+[.)]\s|clique em|acesse o menu|v[aá] em configura)/i.test(o.text)) {
     issues.push('passa procedimento sem ter consultado a base: troque por perguntas de diagnóstico ou diga que vai verificar com a engenharia');
   }
