@@ -11,7 +11,7 @@ import { clip } from '../lib/util.js';
 import type { Company } from '../memory/context.js';
 import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
-import { buscarContaCliente, catalogo, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
+import { buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
@@ -378,16 +378,44 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         if (!(await loginOk())) { const c = (ctx.contact.logins as any)?.girakids; return { erro: `Antes de tirar o pedido pergunte "seu login é ${c ? loginDe(c) : '(peça o login)'}?" e confirme com login_cliente (acao confirmar).` }; }
         if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== confirmadoGk()) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
         const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined, threadId: ctx.thread.id, pix });
+        // guarda os pedidos feitos nesta conversa: so esses a IA pode cancelar
+        await setFact('pedidos_girakids', [...((facts().pedidos_girakids as any[]) ?? []), { id: r.pedido.id, numero: r.pedido.numero }].slice(-5));
+        await setFact('orcamento_girakids', null);
         // login continua confirmado (12 h) para o proximo pedido desta conversa: nao pergunta de novo
         const pg = r.pagamento ?? '';
         const enviado = /enviad[oa] ao cliente/.test(pg);
         return {
           ok: true, pedido: r.resumo, pdf: r.pdf, pagamento: pg,
-          orientacao: `Confirme ao cliente, de forma simpática e agradecendo a compra, que o pedido foi feito e o total (sem número de pedido)${r.pdf?.startsWith('PDF do pedido enviado') ? ', e diga que mandou o PDF aqui no WhatsApp' : ''}`
-            + (!enviado ? `. O pagamento NÃO foi enviado (${pg || 'sem link'}): diga que o comercial manda o link de pagamento e use avisar_dono.`
-              : pg.startsWith('chave PIX') ? '. A chave PIX JÁ FOI ENVIADA nesta conversa: não repita a chave; peça o comprovante assim que pagar, que você já dá baixa para a expedição.'
-              : '. O pagamento JÁ FOI ENVIADO nesta conversa (link ou PIX copia e cola, com o valor final): não repita o link nem o código; diga que é só pagar por ali e que a confirmação é automática.'),
+          orientacao: enviado && !pg.startsWith('chave PIX')
+            // o sistema ja mandou o PDF e a mensagem do pagamento COM o valor e o "e so pagar": repetir fica robo
+            ? 'O PDF e a mensagem do pagamento (com o valor e como pagar) JÁ FORAM ENVIADOS ao cliente pelo sistema. NÃO repita total, valor, link, código, "acabei de te mandar" nem "é só pagar". Escreva só UMA frase curta agradecendo a compra (ex.: "Obrigado pela compra! Qualquer dúvida é só me chamar"). Se o cliente perguntou outra coisa ainda não respondida, responda só isso.'
+            : `Confirme ao cliente, curto e agradecendo a compra, que o pedido foi feito e o total (sem número de pedido)${r.pdf?.startsWith('PDF do pedido enviado') ? ', e diga que mandou o PDF aqui no WhatsApp' : ''}`
+              + (!enviado ? `. O pagamento NÃO foi enviado (${pg || 'sem link'}): diga que o comercial manda o link de pagamento e use avisar_dono.`
+                : '. A chave PIX JÁ FOI ENVIADA nesta conversa: não repita a chave; peça o comprovante assim que pagar, que você já dá baixa para a expedição.'),
         };
+      }),
+    }),
+    girakids_cancelar_pedido: tool({
+      description: 'Cancela DE VERDADE, no sistema da Girakids, o pedido que foi feito nesta conversa, quando o cliente pedir para cancelar. Só cancela se ainda não foi pago nem expedido; senão avisa o comercial. Nunca diga que cancelou sem esta ferramenta devolver ok.',
+      inputSchema: z.object({ motivo: z.string().max(200).optional().describe('o que o cliente disse, em poucas palavras') }),
+      execute: wrap(ctx, 'girakids_cancelar_pedido', async ({ motivo }) => {
+        const lista = ((facts().pedidos_girakids as Array<{ id: string; numero: number }>) ?? []);
+        const ultimo = lista[lista.length - 1];
+        if (!ultimo) {
+          if (facts().orcamento_girakids) { await setFact('orcamento_girakids', null); return { ok: true, cancelado: 'orcamento', orientacao: 'Ainda era só orçamento (não virou pedido): diga que tudo bem, ficou cancelado, curto e com a porta aberta.' }; }
+          return { ok: false, orientacao: 'Não há pedido feito nesta conversa para cancelar. Se ele fala de um pedido antigo, use avisar_dono e diga que vai ver.' };
+        }
+        const ped: any = await girakids(`/pedidos/${ultimo.id}`);
+        const who = ctx.contact.name ?? ctx.contact.phone ?? ctx.contact.email;
+        if (ped?.statusVendas === 'CANCELADO') return { ok: true, cancelado: 'ja_estava', orientacao: 'Esse pedido já estava cancelado: confirme curto.' };
+        if (ped?.statusFinanceiro === 'PAGO' || ped?.statusExpedicao === 'EXPEDIDO') {
+          await notifyInstanceOwner(ctx.thread.instance, `❗ ${who} pediu para cancelar o pedido ${ped.numeroFormatado ?? ultimo.numero}, mas ele já está ${ped.statusExpedicao === 'EXPEDIDO' ? 'expedido' : 'pago'}. Resolve com ele (estorno/troca), por favor.`).catch(() => undefined);
+          return { ok: false, orientacao: 'O pedido já foi pago ou expedido, então não dá para cancelar sozinho: o comercial foi avisado. Diga ao cliente só que vai ver o cancelamento com o comercial e já retorna.' };
+        }
+        await girakids(`/pedidos/${ultimo.id}/cancelar`, { method: 'POST', body: { motivo: `Cliente pediu pelo WhatsApp (IA ${ctx.thread.instance})${motivo ? `: ${motivo}` : ''}` } });
+        await setFact('pedidos_girakids', lista.slice(0, -1));
+        await notifyInstanceOwner(ctx.thread.instance, `🗑️ Pedido ${ped?.numeroFormatado ?? ultimo.numero} de ${who} cancelado pela IA a pedido do cliente${motivo ? ` (${motivo})` : ''}.`).catch(() => undefined);
+        return { ok: true, cancelado: 'pedido', orientacao: 'Cancelado no sistema. Confirme curto e simpático, sem número de pedido, com a porta aberta para a próxima compra. Se ele tinha recebido link ou PIX, diga para não pagar.' };
       }),
     }),
     catalogo_primeplush: tool({

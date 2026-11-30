@@ -44,13 +44,31 @@ function toNumber(raw: string): number | undefined {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : undefined;
 }
 
+/**
+ * Conta feita com valores que vieram das ferramentas tambem vale: 2 pacotes x R$ 79 = R$ 158, 3x79 + 2x61 = R$ 359,
+ * subtotal + frete = total. Aceita ate 3 parcelas (cada uma = quantidade x valor, ou um valor puro como o frete).
+ */
+function derivado(n: number, evNums: Set<number>): boolean {
+  const alvo = Math.round(n * 100);
+  const base = [...evNums].map((v) => Math.round(v * 100)).filter((v) => v > 0 && v <= alvo);
+  if (!base.length || base.length > 400) return false;
+  const mult = new Set<number>();
+  for (const v of base) for (let k = 1; k <= 50 && v * k <= alvo; k++) mult.add(v * k);
+  if (mult.has(alvo)) return true;
+  for (const a of mult) if (mult.has(alvo - a)) return true;
+  for (const a of mult) for (const b of base) if (alvo - a - b > 0 && mult.has(alvo - a - b)) return true;
+  return false;
+}
+
 /** Valores/prazos que nao aparecem em nenhuma saida de tool nem nos fatos registrados. */
 function unsupportedFigures(text: string, evidence: string): string[] {
   const ev = norm(evidence);
   const evNums = new Set((evidence.match(/\d[\d.,]*/g) ?? []).map(toNumber).filter((n): n is number => n !== undefined));
+  // so valor em dinheiro entra na conta (R$ 61,00, 22.05): CEP, quantidade e "100 unidades" nao
+  const evMoney = new Set([...(evidence.match(MONEY) ?? []), ...(evidence.match(/\b\d+[.,]\d{2}\b/g) ?? [])].map(toNumber).filter((n): n is number => n !== undefined));
   const money = (text.match(MONEY) ?? []).filter((f) => {
     const n = toNumber(f);
-    return n !== undefined && !evNums.has(n);
+    return n !== undefined && !evNums.has(n) && !derivado(n, evMoney);
   });
   const outros = [...(text.match(DEADLINE) ?? []), ...(text.match(SPECS) ?? [])].filter((f) => {
     const digits = f.replace(/[^\d,.]/g, '').replace(/[.,]$/, '');
