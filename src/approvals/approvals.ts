@@ -10,7 +10,7 @@ import { logger } from '../lib/logger.js';
 import { normalizePhone, phoneVariants } from '../lib/phone.js';
 import { clip } from '../lib/util.js';
 
-export type ApprovalAction = 'DISCOUNT' | 'CUSTOM_TERM' | 'CONTRACT' | 'DEADLINE' | 'REFUND' | 'PAYMENT_LINK';
+export type ApprovalAction = 'DISCOUNT' | 'CUSTOM_TERM' | 'CONTRACT' | 'DEADLINE' | 'REFUND' | 'PAYMENT_LINK' | 'MACHINE_CREDIT';
 
 type Approval = {
   id: string; code: string; thread_id: string; requested_by: Agent; action: ApprovalAction;
@@ -24,6 +24,7 @@ const ACTION_LABEL: Record<ApprovalAction, string> = {
   DEADLINE: 'Prazo de desenvolvimento customizado',
   REFUND: 'Reembolso, cancelamento ou troca',
   PAYMENT_LINK: 'Fechamento de pedido / link de pagamento',
+  MACHINE_CREDIT: 'Liberar jogada (crédito na máquina)',
 };
 
 export const NEUTRAL_REPLY = 'Vou confirmar essa condição e te retorno ainda hoje.';
@@ -49,6 +50,20 @@ export async function requestApproval(o: {
     `Responda citando esta mensagem: 1 aprovar · 2 recusar · ou escreva sua versão`,
   ].join('\n');
   const msgId = await notifyGabriel(text, thread.instance).catch((e) => logger.error(e, 'falha ao avisar aprovacao'));
+  // liberar jogada do suporte: o Gabriel e o Leo decidem pelo proprio "Voce" (o aviso acima cai no numero do suporte)
+  if (o.action === 'MACHINE_CREDIT') {
+    const { instanceRoles } = await import('../lib/env.js');
+    const { ownPhone } = await import('../lib/owners.js');
+    const { sendText } = await import('../channels/whatsapp/evolution.js');
+    const txt = `${text}
+
+Para decidir daqui: responda "${a.code} 1" para liberar ou "${a.code} 2" para recusar.`;
+    for (const [inst, role] of instanceRoles()) {
+      if (role !== 'GABRIEL' || inst === thread.instance) continue;
+      const to = await ownPhone(inst).catch(() => undefined);
+      if (to) await sendText(inst, to, txt).catch((e) => logger.warn({ err: String(e), inst }, 'aviso de liberar jogada nao enviado'));
+    }
+  }
   if (msgId) await q(`UPDATE pending_approvals SET notify_msg_id = $2 WHERE id = $1`, [a.id, msgId]);
   await publish('approval.created', { id: a.id, code: a.code, threadId: o.threadId });
   return { status: 'APPROVAL_REQUESTED', code: a.code, tell_client: NEUTRAL_REPLY };
@@ -109,6 +124,16 @@ async function applyDecision(a: Approval, decision: 'APPROVE' | 'REJECT' | 'EDIT
   } else {
     status = 'EDITED';
     reply = body;
+  }
+  // liberar jogada: o credito so sai DEPOIS do sim da equipe; se a maquina nao aceitar, o cliente nao ouve "liberei"
+  if (a.action === 'MACHINE_CREDIT' && decision !== 'REJECT') {
+    const { liberarJogada } = await import('../integrations/suporte.js');
+    const p = a.payload as { maquina_id: string; valor: number; maquina?: string };
+    const r = await liberarJogada(p.maquina_id, Number(p.valor)).catch((e) => ({ ok: false, detalhe: String((e as Error).message ?? e) }));
+    if (!r.ok) {
+      reply = 'Tentei liberar a jogada aqui, mas a máquina não respondeu agora. Já chamei a equipe pra resolver com você.';
+      await notifyGabriel(`⚠️ Aprovação #${a.code}: não consegui liberar a jogada em ${p.maquina ?? p.maquina_id} (R$ ${p.valor}): ${r.detalhe}. Resolve com o cliente, por favor.`, thread.instance).catch(() => undefined);
+    }
   }
   await q(`UPDATE pending_approvals SET status = $2, decided_at = now(), decision_note = $3 WHERE id = $1`, [a.id, status, `${via}: ${body}`]);
   await publish('approval.decided', { id: a.id, status });

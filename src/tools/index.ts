@@ -13,6 +13,7 @@ import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
 import { buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
+import { conferirMaquina, maquinasDoLocal } from '../integrations/suporte.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
 
@@ -515,6 +516,38 @@ Mande ao cliente o resumo com o total e pergunte uma vez "posso fechar o pedido?
 // ------------------------------------------------------------------ CLARA
 function claraTools(ctx: ToolCtx): ToolSet {
   return {
+    maquinas_do_local: tool({
+      description: 'Máquinas da AgarraMais num local (shopping, aeroporto/terminal), com o id, o nome e se está online. Use para achar a máquina que o cliente usou pelo que ele descreveu (tipo, número, personagem). Se ficar em dúvida entre duas, pergunte.',
+      inputSchema: z.object({ local: z.string().min(2).max(120).describe('o local que o cliente disse, ex.: "Shopping Metrô Tatuapé", "aeroporto terminal 2"') }),
+      execute: wrap(ctx, 'maquinas_do_local', async ({ local }) => {
+        const r = await maquinasDoLocal(local);
+        if (r.outraCentral) return { outra_central: true, orientacao: 'A loja do Shopping União é atendida por outra central: diga isso ao cliente e use avisar_dono para a equipe mandar o número da outra central.' };
+        return r;
+      }),
+    }),
+    maquina_conferir: tool({
+      description: 'Confere NO SISTEMA (MachinePay, Machine Coin ou CompactPay) a máquina: se está online e os pagamentos perto do horário e valor que o cliente disse, com o que aconteceu (jogada liberada ou não, expirado, devolvido, ficha registrada). Use sempre antes de dizer qualquer coisa sobre o pagamento.',
+      inputSchema: z.object({ maquina_id: z.string().min(3), horario: z.string().max(20).optional().describe('horário que o cliente disse, ex.: "20:40"'), valor: z.number().optional() }),
+      execute: wrap(ctx, 'maquina_conferir', async ({ maquina_id, horario, valor }) => {
+        const r = await conferirMaquina(maquina_id, { horario, valor });
+        if (!('erro' in r)) await q(`UPDATE threads SET facts = jsonb_set(coalesce(facts, '{}'), '{suporte_maquina}', $2::jsonb) WHERE id = $1`, [ctx.thread.id, JSON.stringify({ maquina_id: r.maquina_id, nome: r.maquina })]);
+        return r;
+      }),
+    }),
+    maquina_liberar_jogada: tool({
+      description: 'Pede à equipe para liberar a jogada (crédito na máquina) quando o sistema mostrou que o cliente pagou e a máquina não recebeu (nao_liberada), ou a equipe já combinou. Vai para aprovação: quando aprovarem, o crédito sai e o cliente recebe a mensagem. Só depois de maquina_conferir.',
+      inputSchema: z.object({
+        maquina_id: z.string().min(3), valor: z.number().positive().max(100).describe('o valor que o cliente pagou'),
+        comprovado: z.string().max(200).describe('o que comprova: ex. "pix 10,00 às 18:47 aprovado e sem pulso no sistema" ou "print do comprovante"'),
+      }),
+      execute: wrap(ctx, 'maquina_liberar_jogada', async ({ maquina_id, valor, comprovado }) => {
+        const f = (ctx.thread.facts as any)?.suporte_maquina;
+        if (!f || f.maquina_id !== maquina_id) return { erro: 'Confira a máquina no sistema primeiro (maquina_conferir).' };
+        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor, comprovado },
+          'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.');
+        return { ...r, instruction: 'NÃO diga que já liberou. Diga só algo como: "Já pedi pra liberar sua jogada aqui, só um instante que já te aviso."' };
+      }),
+    }),
     search_knowledge_base: tool({
       description: 'Busca nos manuais, FAQ e procedimentos. Responda SOMENTE com o que os trechos dizem.',
       inputSchema: z.object({ query: z.string().max(300) }),

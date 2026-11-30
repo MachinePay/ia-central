@@ -69,7 +69,7 @@ export async function perfilDoContato(contact: Contact & { perfil?: Partial<Perf
 }
 
 // ------------------------------------------------------------------ escolher a resposta
-type Linha = { id: string; text: string; vezes_equipe: number; perfil: string; periodo: string };
+type Linha = { id: string; text: string; vezes_equipe: number; perfil: string; periodo: string; source: string };
 
 /** Resposta pronta para o bloco do cliente, ou undefined (aí segue o caminho normal, com a IA). */
 export async function respostaPronta(o: { instance: string; contact: Contact; block: Message[]; recent: Message[] }):
@@ -88,14 +88,15 @@ export async function respostaPronta(o: { instance: string; contact: Contact; bl
 
   const escolher = async (it: Intent): Promise<Linha | undefined> => {
     const rows = await q<Linha>(
-      `SELECT id, text, vezes_equipe, perfil, periodo FROM quick_replies
+      `SELECT id, text, vezes_equipe, perfil, periodo, source FROM quick_replies
         WHERE active AND instance = $1 AND intent = $2 AND periodo IN ($3, 'qualquer')`, [o.instance, it, periodo],
     );
     // perfil do cliente primeiro; se nao tiver versoes suficientes dele, usa as de todos
     const doPerfil = rows.filter((r) => r.perfil === perfil.tipo);
     const pool = (doPerfil.length >= 2 ? doPerfil : rows).filter((r) => !recentes.has(norm(r.text).trim()));
     // uma versao so fica com cara de robo: precisa de pelo menos 2 da equipe
-    if (rows.length < 2 || !pool.length) return undefined;
+    // texto fixo cadastrado pela equipe (ex.: boas-vindas do suporte) vale mesmo sozinho
+    if ((rows.length < 2 && !rows.some((r) => r.source === 'manual')) || !pool.length) return undefined;
     const total = pool.reduce((s, r) => s + Math.min(r.vezes_equipe, 10), 0);
     let x = Math.random() * total;
     for (const r of pool) { x -= Math.min(r.vezes_equipe, 10); if (x <= 0) return r; }

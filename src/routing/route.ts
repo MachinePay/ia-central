@@ -31,6 +31,14 @@ export type RouterOut = z.infer<typeof RouterOutput>;
 // sem limite para conversa de gente: so uma trava alta contra robo respondendo robo sem parar (ninguem digita 200 mensagens em 1 h)
 const RATE_PER_HOUR = 200;
 const isSpecialist = (a: Agent): a is Specialist => a === 'JOAO' || a === 'CLARA' || a === 'GABRIEL';
+/** AGENTE_FIXO="suporte:CLARA,outro:JOAO": nesses numeros quem responde e sempre esse agente. */
+function agenteFixo(num: string): Specialist | undefined {
+  for (const par of (process.env.AGENTE_FIXO ?? 'suporte:CLARA').split(',')) {
+    const [n, a] = par.split(':').map((x) => x?.trim());
+    if (n === num && a && isSpecialist(a.toUpperCase() as Agent)) return a.toUpperCase() as Specialist;
+  }
+  return undefined;
+}
 
 // ------------------------------------------------------------------ nivel 1: deterministico (sem LLM)
 export async function preRoute(p: ContextPack): Promise<RouteDecision | { action: 'CHECK_CONTINUITY' } | null> {
@@ -63,6 +71,9 @@ export async function preRoute(p: ContextPack): Promise<RouteDecision | { action
     if (!dentroDoHorario(num)) { const h = numberRule(num).horario; return { action: 'SILENT', reason: `fora do horario da IA (${h.inicio} as ${h.fim})` }; }
     // numero de pessoa (Gabriel, Leo...): quem responde e sempre a propria pessoa
     if (instanceRole(num) === 'GABRIEL') return { action: 'AGENT', agent: 'GABRIEL', level: 1, reason: 'numero de pessoa', internalNote: '' };
+    // numero com agente fixo (ex.: o suporte da AgarraMais e sempre a Clara, nunca o vendedor)
+    const fixo = agenteFixo(num);
+    if (fixo) return { action: 'AGENT', agent: fixo, level: 1, reason: `numero do ${fixo === 'CLARA' ? 'suporte' : 'agente fixo'}`, internalNote: '' };
   }
 
   if (/\b(falar com o gabriel|quero o gabriel|chama o gabriel)\b/i.test(p.blockText)) return { action: 'AGENT', agent: 'GABRIEL', level: 1, reason: 'pedido explícito', internalNote: 'Cliente pediu o Gabriel: use notify_real_gabriel.' };
