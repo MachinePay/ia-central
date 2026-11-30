@@ -32,6 +32,7 @@ Extraia só o que a equipe ensinou e que serve para atender OUTROS clientes no f
 - estilo: como a equipe costuma falar (saudação, tom, frases típicas).
 Regras:
 - Nada de nomes, telefones, endereços, números de pedido, valores pagos ou dados de um cliente específico.
+- Links e sites DA EMPRESA (site, catálogo, categorias, cadastro, formulários) são conhecimento: copie o link exato e completo, com https://, como a equipe mandou. Ex.: "Quando pedirem o catálogo, mande https://www.girakids.com/".
 - Não guarde preço, valor, desconto nem estoque.
 - Ignore conversa social, combinados pontuais com um cliente ("te ligo às 15h") e o que não for reutilizável.
 - Se não houver nada útil, devolva items vazio. Na dúvida, não guarde.
@@ -76,10 +77,21 @@ export async function learnFromTeam(maxThreads = 15): Promise<number> {
         await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
         for (const it of r.object.items) {
           const slug = companies.some((c) => c.slug === it.company_slug) ? it.company_slug : thread?.company_slug ?? null;
-          const dup = await one(
-            `SELECT 1 FROM knowledge_chunks WHERE active AND instance = $3 AND (lower(title) = lower($1) OR content = $2) LIMIT 1`, [it.title, it.content, thread?.instance],
+          // parecido com algo que ja sabe (mesmo tipo, titulo ou conteudo parecido): nao duplica.
+          // Se o novo traz um link que o antigo nao tem, o antigo e atualizado (fica mais completo).
+          const dup = await one<{ id: string; content: string }>(
+            `SELECT id, content FROM knowledge_chunks
+              WHERE active AND instance IS NOT DISTINCT FROM $3 AND kind = $4
+                AND (lower(title) = lower($1) OR content = $2 OR similarity(lower(title), lower($1)) > 0.45 OR similarity(lower(content), lower($2)) > 0.5)
+              ORDER BY greatest(similarity(lower(title), lower($1)), similarity(lower(content), lower($2))) DESC LIMIT 1`,
+            [it.title, it.content, thread?.instance ?? null, it.kind],
           );
-          if (dup) continue;
+          if (dup) {
+            const links = (t: string) => t.match(/https?:\/\/\S+/g) ?? [];
+            const fresh = links(it.content).filter((l) => !dup.content.includes(l.replace(/[.,;)]+$/, '')));
+            if (fresh.length) await q(`UPDATE knowledge_chunks SET content = $2, embedding = NULL, updated_at = now() WHERE id = $1`, [dup.id, it.content]).catch(() => undefined);
+            continue;
+          }
           await q(
             `INSERT INTO knowledge_chunks (company_slug, kind, source, title, content, instance) VALUES ($1, $2, 'aprendido:equipe', $3, $4, $5)`,
             [slug, it.kind, it.title, it.content, thread?.instance ?? null],
