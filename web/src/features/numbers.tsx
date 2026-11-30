@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { MessageSquare, Search } from 'lucide-react';
+import { MessageSquare, Pencil, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { api, post, put, patch } from '../lib/api';
 import { phone, timeAgo } from '../lib/format';
@@ -14,7 +14,7 @@ type NumberInfo = {
   contacts: { total: number; marked: number; auto: number; active: number; msgs: number };
 };
 type Row = {
-  id: string; ai_enabled: boolean; ai_auto: boolean; contact: string; phone: string | null; role: string;
+  id: string; contact_id: string; ai_enabled: boolean; ai_auto: boolean; contact: string; phone: string | null; role: string;
   has_treatment: boolean; last_at: string | null; messages: number; with_you: boolean;
 };
 
@@ -196,7 +196,7 @@ function Contacts({ n }: { n: NumberInfo }) {
               {items.map((r) => (
                 <tr key={r.id} className={cx('border-t border-line', r.ai_enabled && 'bg-cyan/5')}>
                   <td className="px-3 py-2">
-                    <p className="flex items-center gap-2 font-semibold">{r.contact}{r.with_you && <Pill tone="amber" title="Você falou com ele há pouco: a IA fica quieta 30 min">com você</Pill>}</p>
+                    <p className="flex items-center gap-2 font-semibold"><ContactName r={r} onSaved={refresh} />{r.with_you && <Pill tone="amber" title="Você falou com ele há pouco: a IA fica quieta 30 min">com você</Pill>}</p>
                     <p className="text-[12px] text-text-2">{phone(r.phone)}{r.role === 'PESSOAL' ? ' · pessoal' : ''}{r.has_treatment ? ' · jeito com ele aprendido' : ''}</p>
                   </td>
                   <td className="px-3 py-2 text-center">
@@ -217,6 +217,32 @@ function Contacts({ n }: { n: NumberInfo }) {
       )}
       <p className="mt-2 text-[12px] text-text-2">"IA responde": a IA deste número pode falar com o contato. "Sozinha": a resposta sai direto, sem rascunho para você. Quando você mesmo fala com o contato, a IA fica quieta 30 min ("com você"); "IA assume" devolve na hora.</p>
     </Card>
+  );
+}
+
+/** Nome do contato com lapis: corrige ali mesmo (vale em todos os numeros e o WhatsApp nao troca mais). */
+function ContactName({ r, onSaved }: { r: Row; onSaved: () => void }) {
+  const [edit, setEdit] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (name: string) => patch(`/api/contacts/${r.contact_id}`, { name: name.trim() || null }),
+    onSuccess: () => { toast('Nome salvo.'); setEdit(null); onSaved(); },
+    onError: toastError,
+  });
+  if (edit === null) {
+    return (
+      <span className="group inline-flex items-center gap-1.5">
+        {r.contact}
+        <button onClick={() => setEdit(r.contact === r.phone ? '' : r.contact)} className="cursor-pointer text-text-2 opacity-60 hover:text-cyan hover:opacity-100" aria-label={`Corrigir o nome de ${r.contact}`} title="Corrigir o nome"><Pencil size={13} /></button>
+      </span>
+    );
+  }
+  return (
+    <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); save.mutate(edit); }}>
+      <input autoFocus value={edit} onChange={(e) => setEdit(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setEdit(null); }}
+        placeholder="Nome do contato" aria-label="Nome do contato" className={cx(inputCls, 'h-7! w-48! text-[13px]')} />
+      <Button size="sm" type="submit" busy={save.isPending}>Salvar</Button>
+      <Button size="sm" variant="ghost" type="button" onClick={() => setEdit(null)}>Cancelar</Button>
+    </form>
   );
 }
 

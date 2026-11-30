@@ -77,7 +77,7 @@ export function Conversations() {
               action={Object.keys(filters).length ? <Button size="sm" onClick={() => setFilters({})}>Remover filtros</Button> : undefined} />
           ) : (
             <ul>
-              {items.map((t) => <InboxRow key={t.id} t={t} active={t.id === id} onClick={() => open(t.id)} />)}
+              {items.map((t) => <InboxRow key={t.id} t={t} active={t.id === id} onClick={() => open(t.id)} onResolved={() => void list.refetch()} />)}
               {list.hasNextPage && <li className="p-3"><Button size="sm" className="w-full" busy={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>Carregar mais</Button></li>}
             </ul>
           )}
@@ -88,9 +88,15 @@ export function Conversations() {
   );
 }
 
-function InboxRow({ t, active, onClick }: { t: any; active: boolean; onClick: () => void }) {
+function InboxRow({ t, active, onClick, onResolved }: { t: any; active: boolean; onClick: () => void; onResolved: () => void }) {
+  const qc = useQueryClient();
+  const resolve = useMutation({
+    mutationFn: () => post(`/api/threads/${t.id}/status`, { status: 'CLOSED' }),
+    onSuccess: () => { toast('Marcada como resolvida.'); onResolved(); void qc.invalidateQueries({ queryKey: ['summary'] }); void qc.invalidateQueries({ queryKey: ['thread', t.id] }); },
+    onError: toastError,
+  });
   return (
-    <li>
+    <li className="relative">
       <button onClick={onClick} className={cx('flex w-full cursor-pointer gap-3 border-b border-line px-4 py-3 text-left', active ? 'bg-line' : 'hover:bg-line/40')}>
         <AgentAvatar agent={t.takeover ? 'HUMAN' : t.active_agent} size={32} />
         <div className="min-w-0 flex-1">
@@ -111,6 +117,12 @@ function InboxRow({ t, active, onClick }: { t: any; active: boolean; onClick: ()
           </div>
         </div>
       </button>
+      {t.unanswered && (
+        <button onClick={() => resolve.mutate()} disabled={resolve.isPending} title="Não precisa responder: tira de &quot;sem resposta&quot;"
+          className="absolute right-3 bottom-2.5 inline-flex cursor-pointer items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-semibold text-text-2 hover:border-ok/60 hover:text-ok disabled:opacity-50">
+          <CheckCircle2 size={12} />resolvida
+        </button>
+      )}
     </li>
   );
 }
@@ -164,7 +176,7 @@ function ThreadView({ id, back }: { id: string; back: () => void }) {
               <Button size="sm" variant="primary" icon={<Hand size={14} />} title="Atalho: A" onClick={() => act.mutate({ path: `/api/threads/${id}/takeover` })}>Assumir</Button>
             )}
             <Button size="sm" variant="ghost" icon={<CheckCircle2 size={14} />} title="Atalho: E" onClick={() => act.mutate({ path: `/api/threads/${id}/status`, body: { status: d.thread.status === 'CLOSED' ? 'OPEN' : 'CLOSED' } })}>
-              {d.thread.status === 'CLOSED' ? 'Reabrir' : 'Resolver'}
+              {d.thread.status === 'CLOSED' ? 'Reabrir' : 'Marcar como resolvida'}
             </Button>
           </div>
         </div>

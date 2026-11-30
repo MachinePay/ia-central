@@ -650,6 +650,13 @@ export async function answerOwner(text: string, where: Where): Promise<string | 
   const history: ModelMessage[] = (await redis.lrange(historyKey, -16, -1)).map((h) => JSON.parse(h));
   const log: string[] = [];
   const owner = personaFor(here).name || 'Gabriel';
+  const started = Date.now();
+  // registro para a tela "O que o Maestro fez" (nunca derruba a resposta)
+  const record = (o: { reply?: string; tools: string[]; errors: string[]; status: 'ok' | 'parcial' | 'erro'; cost?: number }) =>
+    q(
+      `INSERT INTO app.maestro_runs (instance, request, reply, actions, tools, errors, status, latency_ms, cost_usd) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [here, text.slice(0, 4000), o.reply?.slice(0, 4000) ?? null, JSON.stringify(log), JSON.stringify(o.tools), JSON.stringify(o.errors), o.status, Date.now() - started, o.cost ?? null],
+    ).catch((e) => logger.warn({ err: String(e) }, 'registro do Maestro nao salvo'));
   try {
     const r = await withFallback('agent', ({ model }) =>
       generateText({
@@ -664,8 +671,20 @@ export async function answerOwner(text: string, where: Where): Promise<string | 
       }),
       () => log.length === 0,
     );
-    await addCost(costUsd(r.modelSpec, r.totalUsage?.inputTokens ?? 0, r.totalUsage?.outputTokens ?? 0));
+    const cost = costUsd(r.modelSpec, r.totalUsage?.inputTokens ?? 0, r.totalUsage?.outputTokens ?? 0);
+    await addCost(cost);
     const reply = stripEmojis(r.text.trim()) || (log.length ? log.join('\n') : 'Não consegui fazer isso agora. Me pede de novo?');
+    const usedTools: string[] = [];
+    const toolErrors: string[] = [];
+    for (const step of (r as any).steps ?? []) {
+      for (const tr of step.toolResults ?? []) {
+        usedTools.push(tr.toolName);
+        const out = tr.output ?? tr.result;
+        if (out && typeof out === 'object' && 'erro' in out) toolErrors.push(`${tr.toolName}: ${String(out.erro).slice(0, 300)}`);
+      }
+    }
+    const status = !r.text.trim() && !log.length ? 'erro' : toolErrors.length ? 'parcial' : 'ok';
+    void record({ reply, tools: usedTools, errors: toolErrors, status, cost });
     await redis.multi()
       .rpush(historyKey, JSON.stringify({ role: 'user', content: text }), JSON.stringify({ role: 'assistant', content: reply }))
       .ltrim(historyKey, -30, -1).expire(historyKey, 3 * 86400).exec();
@@ -673,6 +692,7 @@ export async function answerOwner(text: string, where: Where): Promise<string | 
     return reply;
   } catch (e) {
     logger.error({ err: String(e) }, 'IA central falhou');
+    void record({ tools: [], errors: [String(e).slice(0, 500)], status: 'erro' });
     await sendText(where.instance, where.to, 'nao consegui agora, tenta de novo em um minuto').catch(() => undefined);
     return undefined;
   }

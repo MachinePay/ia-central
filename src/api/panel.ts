@@ -338,6 +338,8 @@ export async function panelRoutes(app: FastifyInstance) {
       const b = z.object({ status: z.enum(['OPEN', 'PAUSED', 'CLOSED']) }).safeParse(req.body);
       if (!b.success) return bad(reply, 'Status inválido.');
       await setThread(req.params.id, { status: b.data.status });
+      // resolvida: sai de "sem resposta" (ate o contato mandar algo novo que peca resposta)
+      if (b.data.status === 'CLOSED') await q(`UPDATE app.threads SET last_inbound_closing = true WHERE id = $1`, [req.params.id]);
       return { ok: true };
     });
     // escrever como humano: sai na hora e coloca a conversa com voce por 30 min
@@ -684,6 +686,25 @@ export async function panelRoutes(app: FastifyInstance) {
     api.delete<{ Params: { id: string } }>('/api/costs/fixed/:id', async (req) => {
       await q(`DELETE FROM sentinela.fixed_costs WHERE id = $1`, [req.params.id]);
       return { ok: true };
+    });
+
+    // ---------------------------------------------------------------- o que o Maestro fez (pedidos dos donos)
+    api.get('/api/maestro/runs', async (req) => {
+      const f = req.query as Record<string, string | undefined>;
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(f.day ?? '') ? f.day! : new Intl.DateTimeFormat('sv-SE', { timeZone: env.TIMEZONE }).format(new Date());
+      const hidden = await hiddenInstances(req);
+      const params: unknown[] = [day, env.TIMEZONE, hidden];
+      let extra = '';
+      if (f.instance) { params.push(f.instance); extra = ` AND instance = $${params.length}`; }
+      const items = await q(
+        `SELECT id, instance, request, reply, actions, tools, errors, status, latency_ms, cost_usd::float AS cost_usd, created_at
+           FROM app.maestro_runs
+          WHERE (created_at AT TIME ZONE $2)::date = $1::date AND NOT (instance = ANY($3::text[]))${extra}
+          ORDER BY created_at DESC LIMIT 300`,
+        params,
+      );
+      const people = [...instanceRoles()].filter(([n, r]) => r === 'GABRIEL' && !hidden.includes(n)).map(([n]) => ({ instance: n, name: personaFor(n).name }));
+      return { day, people, items: items.map((i: any) => ({ ...i, who: personaFor(i.instance).name })) };
     });
 
     // ---------------------------------------------------------------- jeito de escrever de cada numero

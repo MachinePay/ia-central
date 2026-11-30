@@ -25,6 +25,7 @@ const routeTree = root.addChildren([
   r('/conversas/$id', () => import('./features/conversations'), 'Conversations'),
   r('/aprovacoes', () => import('./features/approvals'), 'Approvals'),
   r('/agentes', () => import('./features/agents'), 'Agents'),
+  r('/maestro', () => import('./features/maestro'), 'Maestro'),
   r('/email', () => import('./features/email'), 'Email'),
   r('/agenda', () => import('./features/agenda'), 'Agenda'),
   r('/sentinela', () => import('./features/sentinel'), 'Sentinel'),
