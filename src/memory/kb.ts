@@ -36,8 +36,19 @@ export async function searchKnowledge(query: string, company: string | null, k =
       ORDER BY ts_rank(search, websearch_to_tsquery('portuguese', $1)) DESC LIMIT 10`,
     [query, company, kinds ?? null, codes.map((c) => `%${c}%`), instance ?? ''],
   );
+  // escrito por gente (links oficiais, painel, Maestro): sempre entra na disputa e pesa mais que o aprendido sozinho,
+  // senao centenas de itens aprendidos parecidos empurram a resposta certa para fora dos 5 primeiros
+  const curatedRows = vec
+    ? await q<Chunk>(
+        `SELECT id, title, content, source, kind, company_slug FROM knowledge_chunks
+          WHERE ${filters} AND embedding IS NOT NULL AND $4::int IS NULL AND source NOT LIKE 'aprendido:%' AND source NOT LIKE 'legado:%'
+            AND (embedding <=> $1::vector) < 0.6
+          ORDER BY embedding <=> $1::vector LIMIT 3`,
+        [toVec(vec), company, kinds ?? null, null, instance ?? ''],
+      ).catch(() => [] as Chunk[])
+    : [];
   const score = new Map<string, { c: Chunk; s: number }>();
-  for (const [list, w] of [[vectorRows, 1], [keywordRows, 1.2]] as const) {
+  for (const [list, w] of [[vectorRows, 1], [keywordRows, 1.2], [curatedRows, 2]] as const) {
     list.forEach((c, i) => {
       const cur = score.get(c.id) ?? { c, s: 0 };
       cur.s += w / (60 + i);
