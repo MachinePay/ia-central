@@ -306,7 +306,7 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
           ok: true, orcamento_id: r.orcamento.id, resumo: r.resumo, opcoes_pagamento: r.opcoes_pagamento,
           proximo_passo: semParcelas
             ? 'O cliente quer crédito mas não disse em quantas vezes: pergunte, mostrando o total e o valor da parcela de algumas opções de opcoes_pagamento (ex.: 1x, 3x, 6x, 10x, 12x), e troque com girakids_trocar_pagamento. Só então pergunte se pode fechar.'
-            : 'Mande o resumo ao cliente (com o total já com a taxa, se for cartão) e pergunte se aprova. Se ele quiser outra forma ou outro número de parcelas, use girakids_trocar_pagamento. Se aprovar, use girakids_aprovar_orcamento.',
+            : 'Se o cliente JÁ pediu o link/PIX ou já disse que fecha, chame girakids_aprovar_orcamento agora, sem perguntar nada. Senão, mande o resumo ao cliente (com o total já com a taxa, se for cartão) e pergunte se aprova. Se ele quiser outra forma ou outro número de parcelas, use girakids_trocar_pagamento. Se aprovar, use girakids_aprovar_orcamento.',
         };
       }),
     }),
