@@ -9,6 +9,7 @@ import { keys, redis } from '../lib/redis.js';
 import { fence } from '../lib/util.js';
 import { companiesText, contactProfile, historyText, type ContextPack } from '../memory/context.js';
 import { isTakeover } from '../takeover.js';
+import { isOwnerPhone } from '../lib/owners.js';
 
 export type RouteDecision =
   | { action: 'SILENT'; reason: string; escalate?: boolean }
@@ -27,7 +28,8 @@ const RouterOutput = z.object({
 });
 export type RouterOut = z.infer<typeof RouterOutput>;
 
-const RATE_PER_HOUR = 20;
+// sem limite para conversa de gente: so uma trava alta contra robo respondendo robo sem parar (ninguem digita 200 mensagens em 1 h)
+const RATE_PER_HOUR = 200;
 const isSpecialist = (a: Agent): a is Specialist => a === 'JOAO' || a === 'CLARA' || a === 'GABRIEL';
 
 // ------------------------------------------------------------------ nivel 1: deterministico (sem LLM)
@@ -43,9 +45,15 @@ export async function preRoute(p: ContextPack): Promise<RouteDecision | { action
   if (!p.block.length) return { action: 'SILENT', reason: 'nada novo para responder' };
   if (p.block.every((m) => isClosingMessage(m.content, (m.media ?? []).length > 0))) return { action: 'SILENT', reason: 'mensagem de encerramento (valeu, obrigado, ok)' };
 
-  const rate = await redis.incr(keys.rate(contact.id));
-  if (rate === 1) await redis.expire(keys.rate(contact.id), 3600);
-  if (rate > RATE_PER_HOUR) return { action: 'SILENT', reason: 'limite de respostas por hora', escalate: rate === RATE_PER_HOUR + 1 };
+  // conta uma vez por mensagem nova do contato (refazer a resposta ou tentar de novo nao conta); dono (Gabriel, Leo) nao tem trava
+  const ultima = p.block[p.block.length - 1] as { id?: string } | undefined;
+  const novo = ultima?.id ? await redis.set(`rate-seen:${ultima.id}`, '1', 'EX', 3600, 'NX') : 'OK';
+  const dono = contact.phone ? await isOwnerPhone(contact.phone).catch(() => false) : false;
+  if (novo && !dono) {
+    const rate = await redis.incr(keys.rate(contact.id));
+    if (rate === 1) await redis.expire(keys.rate(contact.id), 3600);
+    if (rate > RATE_PER_HOUR) return { action: 'SILENT', reason: 'trava contra loop de robo', escalate: rate === RATE_PER_HOUR + 1 };
+  }
 
   // regra do numero: "so os marcados" = a IA so responde conversas com a caixinha marcada (configurado na tela IAs)
   if (ofNumber) {
