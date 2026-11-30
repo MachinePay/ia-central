@@ -707,6 +707,12 @@ export async function panelRoutes(app: FastifyInstance) {
       return { day, people, items: items.map((i: any) => ({ ...i, who: personaFor(i.instance).name })) };
     });
 
+    // revisao da semana do Maestro agora (send=0 so mostra, nao manda no WhatsApp)
+    api.post('/api/maestro/review', async (req) => {
+      const { weeklyMaestroReview } = await import('../owner/review.js');
+      return { text: await weeklyMaestroReview((req.query as any)?.send !== '0') };
+    });
+
     // ---------------------------------------------------------------- jeito de escrever de cada numero
     api.get('/api/personas', async (req) => { const hidden = await hiddenInstances(req); return Promise.all([...instanceRoles()].filter(([n, r]) => r !== 'OFF' && !hidden.includes(n)).map(async ([instance, role]) => {
       const p = await getPersonaProfile(instance);

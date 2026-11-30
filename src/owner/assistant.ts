@@ -8,7 +8,7 @@ import { deliver } from '../delivery.js';
 import { findWaThread, getThread, saveOutbound } from '../domain/repo.js';
 import { one, q } from '../lib/db.js';
 import { centralInstance, env, instanceRole, instanceRoles, personaFor } from '../lib/env.js';
-import { addCost, costToday, costUsd, withFallback } from '../lib/llm.js';
+import { addCost, costToday, costUsd, modelFromSpec, withFallback } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
 import { normalizePhone } from '../lib/phone.js';
 import { keys, redis } from '../lib/redis.js';
@@ -18,7 +18,10 @@ import { statusText } from '../sentinela/commands.js';
 import { costSummary, formatCosts } from '../sentinela/costs.js';
 import { ack } from '../sentinela/incidents.js';
 import { brl, clienteLinha, dia, gk, gkBuscar, gkEnabled, gkClientes, gkCobrancasMes, gkHistorico, type GkProduto } from '../integrations/gk.js';
-import { catalogo, COMO_PEDIR, girakids, girakidsLogado, produtoLinha } from '../integrations/girakids.js';
+import { buscarContaCliente, catalogo, COMO_PEDIR, cotarFrete, girakids, girakidsLogado, produtoLinha } from '../integrations/girakids.js';
+import { addKnowledge } from '../memory/kb.js';
+import { factsBlock, removeFact, saveFact } from './memory.js';
+import { addSchedule, cancelSchedule, describe as describeSchedule, listSchedules, type Repeat } from './schedules.js';
 import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarOrcamento, numeroVendedor } from '../integrations/vendas.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
 import { acharMaquinas, desfazerFechamento, enviarCredito, fecharMaquina, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
@@ -70,26 +73,60 @@ function splitText(text: string, max = 3500): string[] {
   return parts;
 }
 
-/** Para quem mandar: numero digitado, nome na agenda do celular deste numero (contact_names) ou contato conhecido. */
-async function findPerson(instance: string, busca: string): Promise<Array<{ phone: string; name: string }>> {
+const plain = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+/** "Brunão" -> "brun", "Paulinho" -> "paul": acha Bruno, Paulo... */
+const stem = (w: string) => { const x = plain(w).replace(/(zinho|zinha|inho|inha|ao|ona|ito|ita|ete)$/, ''); return x.length >= 3 ? x : plain(w); };
+
+/**
+ * Para quem mandar / quem e: numero digitado, nome na agenda do celular deste numero, nos outros numeros ou contato conhecido.
+ * Tenta nessa ordem: todas as palavras; apelido/diminutivo pelo radical; nome parecido (erro de audio).
+ */
+export async function findPerson(instance: string, busca: string): Promise<Array<{ phone: string; name: string; where?: string }>> {
   const digits = busca.replace(/\D/g, '');
   if (digits.length >= 10) return [{ phone: normalizePhone(digits), name: busca.trim() }];
   const words = busca.trim().split(/\s+/).filter((w) => w.length >= 2).slice(0, 6);
   if (!words.length) return [];
-  const all = (col: string) => words.map((_, i) => `${col} ILIKE $${i + 2}`).join(' AND ');
-  const rows = await q<{ phone: string; name: string }>(
-    `SELECT phone, name FROM (
-       SELECT phone, name, 1 AS rank FROM contact_names WHERE instance = $1 AND ${all('name')}
-       UNION ALL
-       SELECT c.phone, c.name, 2 AS rank FROM contacts c WHERE c.phone IS NOT NULL AND c.name IS NOT NULL AND ${all('c.name')}
-     ) x ORDER BY rank LIMIT 30`,
-    [instance, ...words.map((w) => `%${w}%`)],
-  );
-  const byPhone = new Map<string, { phone: string; name: string }>();
-  for (const r of rows) { const ph = normalizePhone(r.phone); if (ph && !byPhone.has(ph)) byPhone.set(ph, { phone: ph, name: r.name }); }
-  const list = [...byPhone.values()];
-  const exact = list.filter((r) => r.name.trim().toLowerCase() === busca.trim().toLowerCase());
+  const pick = (rows: Array<{ phone: string; name: string; instance: string | null }>) => {
+    const byPhone = new Map<string, { phone: string; name: string; where?: string }>();
+    for (const r of rows) { const ph = normalizePhone(r.phone); if (ph && !byPhone.has(ph)) byPhone.set(ph, { phone: ph, name: r.name, ...(r.instance && r.instance !== instance ? { where: `agenda do número ${r.instance}` } : {}) }); }
+    return [...byPhone.values()];
+  };
+  const search = async (terms: string[]) => {
+    const all = (col: string) => terms.map((_, i) => `${col} ILIKE $${i + 2}`).join(' AND ');
+    return pick(await q<{ phone: string; name: string; instance: string | null }>(
+      `SELECT phone, name, instance FROM (
+         SELECT phone, name, instance, CASE WHEN instance = $1 THEN 1 ELSE 3 END AS rank FROM contact_names WHERE ${all('name')}
+         UNION ALL
+         SELECT c.phone, c.name, NULL, 2 AS rank FROM contacts c WHERE c.phone IS NOT NULL AND c.name IS NOT NULL AND ${all('c.name')}
+       ) x ORDER BY rank LIMIT 40`,
+      [instance, ...terms.map((w) => `%${w}%`)],
+    ));
+  };
+  let list = await search(words);
+  if (!list.length) list = await search(words.map(stem)); // Brunão -> %brun%
+  if (!list.length) {
+    // nome parecido (transcricao errada): trigramas
+    list = pick(await q<{ phone: string; name: string; instance: string | null }>(
+      `SELECT phone, name, instance FROM (
+         SELECT phone, name, instance, similarity(lower(name), lower($2)) AS sim FROM contact_names
+         UNION ALL
+         SELECT phone, name, NULL, similarity(lower(name), lower($2)) FROM contacts WHERE phone IS NOT NULL AND name IS NOT NULL
+       ) x WHERE sim > 0.35 ORDER BY (instance = $1) DESC NULLS LAST, sim DESC LIMIT 8`,
+      [instance, busca.trim()],
+    ));
+  }
+  const exact = list.filter((r) => plain(r.name.trim()) === plain(busca.trim()));
   return exact.length === 1 ? exact : list;
+}
+
+/** Quantas mensagens o dono ja trocou com cada telefone neste numero: desempata "qual Léo?" pelo mais falado. */
+async function rankByTalk(instance: string, people: Array<{ phone: string; name: string }>) {
+  if (people.length < 2) return people;
+  const rows = await q<{ phone: string; n: number }>(
+    `SELECT c.phone, count(m.id)::int n FROM threads t JOIN contacts c ON c.id = t.contact_id JOIN messages m ON m.thread_id = t.id
+      WHERE t.instance = $1 AND c.phone = ANY($2) GROUP BY c.phone`, [instance, people.map((p) => p.phone)]);
+  const n = new Map(rows.map((r) => [normalizePhone(r.phone), r.n]));
+  return [...people].sort((a, b) => (n.get(b.phone) ?? 0) - (n.get(a.phone) ?? 0)).map((p) => ({ ...p, conversas: n.get(p.phone) ?? 0 }));
 }
 
 function tools(log: string[], here: string, where?: Where) {
@@ -177,8 +214,15 @@ function tools(log: string[], here: string, where?: Where) {
       execute: async ({ para, texto, arquivo_nome, arquivo_conteudo }) => {
         const found = await findPerson(here, para);
         if (!found.length) return { erro: `Não achei "${para}" na agenda do seu celular nem nos contatos. Nada foi enviado. Peça o número.` };
-        if (found.length > 1) return { varios: found.slice(0, 8).map((f) => `${f.name} (${f.phone})`), pedir: 'Nada foi enviado. Pergunte qual deles.' };
-        const { phone, name } = found[0];
+        let target = found[0];
+        if (found.length > 1) {
+          const ranked = await rankByTalk(here, found) as Array<{ phone: string; name: string; conversas?: number }>;
+          // um so com conversa de verdade com voce: e ele. Senao, pergunta (mostrando quem voce mais fala primeiro)
+          const talked = ranked.filter((r) => (r.conversas ?? 0) > 0);
+          if (talked.length === 1 || (talked.length > 1 && (talked[0].conversas ?? 0) >= 5 * (talked[1].conversas ?? 1))) target = talked[0];
+          else return { varios: ranked.slice(0, 6).map((f) => `${f.name} (${f.phone})${f.conversas ? ` · ${f.conversas} msgs com você` : ''}`), pedir: 'Nada foi enviado. Pergunte qual deles (o primeiro é com quem ele mais fala).' };
+        }
+        const { phone, name } = target;
         const parts = splitText(texto);
         let sent = 0;
         try {
@@ -316,9 +360,10 @@ mandar_para_cliente: true manda o resumo ao cliente pelo WhatsApp do João (o ve
         pagamento: z.enum(['PIX_ONLINE', 'CREDITO_LINK', 'BOLETO', 'TRANSFERENCIA', 'A_DEFINIR']).optional(),
         observacoes: z.string().max(500).optional(),
         mandar_para_cliente: z.boolean().optional(),
+        cliente_id: z.string().optional().describe('id do cadastro achado com girakids_buscar_cliente: o pedido cai na conta dele'),
       }),
-      execute: async ({ itens, cliente, entrega, pagamento, observacoes, mandar_para_cliente }) => {
-        const r = await montarOrcamento({ itens, cliente, entrega, pagamento, observacoes, via: `pedido de ${personaFor(here).name}` });
+      execute: async ({ itens, cliente, entrega, pagamento, observacoes, mandar_para_cliente, cliente_id }) => {
+        const r = await montarOrcamento({ itens, cliente, clienteId: cliente_id, entrega, pagamento, observacoes, via: `pedido de ${personaFor(here).name}` });
         if ('erro' in r) return r;
         let enviado = '';
         if (mandar_para_cliente) {
@@ -579,6 +624,123 @@ Primeiro chame SEM confirmado: volta o resumo do que vai ser feito. Mostre esse 
     }),
 
     // ------------------------------------------------------------ agenda, tarefas e anotacoes
+    // ------------------------------------------------------------ memoria permanente
+    memoria_guardar: tool({
+      description: 'Guarda na memória permanente algo que o dono ensinou ou corrigiu e que vale para sempre: quem é quem ("Léo Chefe = 11 97117-9038"), apelidos de clientes e máquinas ("showroom = Machine Coin 2.0 [140297581]"), preferências ("relatórios sempre em lista"). Use SEMPRE que ele corrigir você ou ensinar algo assim, na mesma resposta. Escreva curto no formato "coisa = significado". so_meu=true quando só vale para este dono.',
+      inputSchema: z.object({ fato: z.string().min(3).max(500), so_meu: z.boolean().default(false) }),
+      execute: async ({ fato, so_meu }) => { const f = await saveFact(so_meu ? here : null, fato, `maestro:${here}`); return { ok: done(`anotado na memória (#${f.id}): ${f.fact}`) }; },
+    }),
+    memoria_apagar: tool({
+      description: 'Apaga um item da memória permanente pelo número (#id), quando o dono disser que está errado ou não vale mais.',
+      inputSchema: z.object({ id: z.number().int() }),
+      execute: async ({ id }) => ((await removeFact(id)) ? { ok: done(`memória #${id} apagada`) } : { erro: 'Não achei esse item na memória.' }),
+    }),
+
+    // ------------------------------------------------------------ contatos
+    contato_buscar: tool({
+      description: 'Acha o número de uma pessoa pelo nome, apelido ou nome parecido ("qual o número do Brunão?"): agenda do celular do dono, dos outros números e contatos conhecidos. Mostra também com quem ele mais conversa.',
+      inputSchema: z.object({ busca: z.string().min(2) }),
+      execute: async ({ busca }) => {
+        const found = await findPerson(here, busca);
+        if (!found.length) return { erro: `Não achei "${busca}" na agenda nem nos contatos.` };
+        const ranked = await rankByTalk(here, found.slice(0, 10)) as Array<{ phone: string; name: string; where?: string; conversas?: number }>;
+        return { encontrados: ranked.slice(0, 8).map((f) => `${f.name}: ${f.phone}${f.where ? ` (${f.where})` : ''}${f.conversas ? ` · ${f.conversas} msgs com você` : ''}`) };
+      },
+    }),
+    contato_salvar: tool({
+      description: 'Salva (ou corrige) o nome de um número no sistema ("salva esse número como Brunão"). Vale em todos os números e o WhatsApp não troca mais. Não grava na agenda do celular (o WhatsApp não deixa).',
+      inputSchema: z.object({ nome: z.string().min(1).max(120), numero: z.string().min(8) }),
+      execute: async ({ nome, numero }) => {
+        const phone = normalizePhone(numero);
+        if (phone.length < 12) return { erro: 'Número inválido: passe com DDD.' };
+        for (const inst of instanceRoles().keys()) {
+          await q(`INSERT INTO contact_names (instance, phone, name, manual) VALUES ($1, $2, $3, true)
+                   ON CONFLICT (instance, phone) DO UPDATE SET name = EXCLUDED.name, manual = true, updated_at = now()`, [inst, phone, nome.trim()]);
+        }
+        await q(`UPDATE contacts SET name = $2, updated_at = now() WHERE phone = $1`, [phone, nome.trim()]);
+        return { ok: done(`salvo: ${nome.trim()} = ${phone} (vale em todos os números; no celular continua como estava)`) };
+      },
+    }),
+
+    // ------------------------------------------------------------ cliente da Girakids
+    girakids_buscar_cliente: tool({
+      description: 'Procura o cadastro de um cliente no sistema da Girakids por nome, CPF/CNPJ, e-mail ou telefone: id, documento e o endereço cadastrado. Use ANTES de tirar pedido ou cotar frete, para não perguntar ao dono o que o sistema já tem.',
+      inputSchema: z.object({ busca: z.string().min(2) }),
+      execute: async ({ busca }) => {
+        const contas = await buscarContaCliente(busca);
+        if (!contas.length) return { erro: `Nenhum cliente "${busca}" no sistema da Girakids.` };
+        // o endereco vem na lista completa do sistema (campos variam): pega o que existir
+        const raw: any[] = await girakids<any[]>(`/usuarios/clientes?busca=${encodeURIComponent(busca)}`).catch(() => []);
+        const addr = (id: string) => {
+          const u = (raw ?? []).find((x) => String(x.id) === id) ?? {};
+          const src = { ...u, ...(Array.isArray(u.enderecos) ? u.enderecos[0] : u.endereco ?? {}) };
+          const keys = ['cep', 'rua', 'logradouro', 'numero', 'complemento', 'bairro', 'cidade', 'estado', 'uf'];
+          const out = Object.fromEntries(keys.filter((k) => src[k]).map((k) => [k, String(src[k])]));
+          return Object.keys(out).length ? out : undefined;
+        };
+        return { clientes: contas.slice(0, 6).map((c) => ({ cliente_id: c.id, nome: c.nome, documento: c.documento, email: c.email, telefone: c.telefone, pedidos: c.totalPedidos, endereco: addr(c.id) ?? 'sem endereço no cadastro' })) };
+      },
+    }),
+    girakids_frete: tool({
+      description: 'Cota o frete da Girakids (SEDEX, PAC, transportadora) para um CEP e os itens do pedido.',
+      inputSchema: z.object({ cep: z.string().min(8), itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).min(1) }),
+      execute: async ({ cep, itens }) => cotarFrete(cep, itens),
+    }),
+
+    // ------------------------------------------------------------ pedidos agendados
+    agendar_pedido: tool({
+      description: 'Agenda um pedido para o Maestro fazer sozinho depois ou repetindo: "toda segunda às 8h me manda as máquinas offline do Clube Kids", "amanhã às 9h manda pro João que...". pedido = a instrução completa, como se o dono fosse mandar na hora (com destinatário e conteúdo). repetir: uma_vez (com quando=AAAA-MM-DDTHH:MM), diario, dias_uteis, semanal (dias_semana 0=domingo...6=sábado) ou mensal (dia_do_mes), com hora=HH:MM.',
+      inputSchema: z.object({
+        pedido: z.string().min(5).max(2000),
+        repetir: z.enum(['uma_vez', 'diario', 'dias_uteis', 'semanal', 'mensal']),
+        quando: z.string().optional(), hora: z.string().optional(),
+        dias_semana: z.array(z.number().int().min(0).max(6)).optional(), dia_do_mes: z.number().int().min(1).max(28).optional(),
+      }),
+      execute: async ({ pedido, repetir, quando, hora, dias_semana, dia_do_mes }) => {
+        const r = await addSchedule({ instance: here, request: pedido, repeat: repetir as Repeat, when: quando, time: hora, weekdays: repetir === 'mensal' ? [dia_do_mes ?? 1] : dias_semana });
+        if ('erro' in r) return r;
+        return { ok: done(`agendado #${r.id}: ${describeSchedule(r)} (próxima: ${new Date(r.next_at).toLocaleString('pt-BR', { timeZone: env.TIMEZONE, weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}) — "${pedido.slice(0, 120)}"`) };
+      },
+    }),
+    pedidos_agendados: tool({
+      description: 'Lista os pedidos agendados do dono (o que o Maestro vai fazer sozinho e quando).',
+      inputSchema: z.object({}),
+      execute: async () => {
+        const l = await listSchedules(here);
+        return l.length ? { agendados: l.map((x) => `#${x.id} · ${describeSchedule(x)} · ${x.request.slice(0, 140)}`) } : { agendados: 'nenhum' };
+      },
+    }),
+    cancelar_pedido_agendado: tool({
+      description: 'Cancela um pedido agendado pelo número (#id).',
+      inputSchema: z.object({ id: z.number().int() }),
+      execute: async ({ id }) => ((await cancelSchedule(id, here)) ? { ok: done(`pedido agendado #${id} cancelado`) } : { erro: 'Não achei esse pedido agendado.' }),
+    }),
+
+    // ------------------------------------------------------------ perguntas que a IA nao soube
+    perguntas_sem_resposta: tool({
+      description: 'Lista as perguntas de clientes que as IAs não souberam responder. O dono responde uma vez (responder_pergunta) e a IA passa a saber.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        const rows = await q<{ id: number; question: string; instance: string | null; created_at: Date }>(
+          `SELECT id, question, instance, created_at FROM knowledge_gaps WHERE resolved_at IS NULL ORDER BY created_at DESC LIMIT 20`);
+        return rows.length ? { perguntas: rows.map((g) => `#${g.id} (${g.instance ? personaFor(g.instance).name : 'geral'}): ${g.question}`) } : { perguntas: 'nenhuma: as IAs souberam responder tudo' };
+      },
+    }),
+    responder_pergunta: tool({
+      description: 'Responde uma pergunta sem resposta (#id): a resposta vira conhecimento e a IA daquele número passa a responder sozinha. descartar=true tira da lista sem ensinar.',
+      inputSchema: z.object({ id: z.number().int(), resposta: z.string().optional(), descartar: z.boolean().optional() }),
+      execute: async ({ id, resposta, descartar }) => {
+        const g = await one<{ question: string; company_slug: string | null; instance: string | null }>(`SELECT question, company_slug, instance FROM knowledge_gaps WHERE id = $1 AND resolved_at IS NULL`, [id]);
+        if (!g) return { erro: 'Não achei essa pergunta (ou já foi respondida).' };
+        if (!descartar) {
+          if (!resposta || resposta.trim().length < 2) return { erro: 'Falta a resposta.' };
+          await addKnowledge({ title: g.question.slice(0, 200), content: resposta.trim(), kind: 'faq', company: g.company_slug, instance: g.instance, source: `maestro:${here}` });
+        }
+        await q(`UPDATE knowledge_gaps SET resolved_at = now() WHERE id = $1`, [id]);
+        return { ok: done(descartar ? `pergunta #${id} descartada` : `aprendido: "${g.question.slice(0, 80)}"`) };
+      },
+    }),
+
     agenda_criar: tool({
       description: `Marca um compromisso, cria uma tarefa ou guarda uma anotação na agenda de uma IA.
 - compromisso: tem dia e hora (quando). Se a pessoa não disse dia/hora, não invente: crie como tarefa (fica pendente e entra no resumo diário).
@@ -640,6 +802,26 @@ function allowedTools<T extends Record<string, unknown>>(all: T, full: boolean):
   return Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('agenda_'))) as T;
 }
 
+/** O que dizer no aviso de "fazendo" para cada ferramenta em andamento. */
+const WORKING: Record<string, string> = {
+  maquinas_listar: 'puxando as máquinas', maquina_status: 'vendo a máquina', maquina_credito: 'mandando o crédito', maquina_extrato_pdf: 'gerando o extrato',
+  maquina_fechamento: 'fazendo o fechamento', enviar_mensagem: 'mandando a mensagem', girakids_vendas: 'puxando as vendas da Girakids',
+  girakids_orcamento: 'montando o orçamento', girakids_buscar_cliente: 'procurando o cliente na Girakids', girakids_frete: 'cotando o frete',
+  agarramais_faturamento: 'puxando o faturamento da AgarraMais', sistemas_consultar: 'consultando o sistema', sistemas_executar: 'alterando no sistema',
+  ler_conversa: 'lendo a conversa', contato_buscar: 'procurando o contato', gk_cobrancas_mes: 'puxando as cobranças',
+};
+
+/** Pedido simples: uma coisa só, de consulta ou ação rápida. Vai para o modelo leve (metade do tempo e do custo). */
+export function isSimpleRequest(text: string): boolean {
+  const t = text.replace(/^\[[^\]]*\]:?\s*/, '').trim();
+  if (t.length > 220) return false;
+  const simple = /\b(agenda|lembr\w*|marc\w*|compromisso|tarefa|anot\w*|cr[eé]dito|m[aá]quinas?|offline|off-line|online|status|vend\w*|faturamento|boletos?|cat[aá]logo|pre[cç]o|o que tenho|amanh[aã]|hoje)\b/i;
+  const complex = /\b(manda\w*|envi\w*|mensagem|pedido|or[cç]amento|fech\w*|sistema|alter\w*|apag\w*|cadastr\w*|depois|e tamb[eé]m|compar\w*|relat[oó]rio|todo dia|toda|agend\w* pedido|n[aã]o foi isso|errad\w*)\b/i;
+  // "manda 5 reais de crédito na X" é crédito, não mensagem
+  if (/\bcr[eé]dito\b/i.test(t) && !/\b(mensagem|pedido|or[cç]amento|depois)\b/i.test(t) && t.length <= 160) return true;
+  return simple.test(t) && !complex.test(t);
+}
+
 export async function answerOwner(text: string, where: Where): Promise<string | undefined> {
   const isCentral = where.instance === centralInstance();
   // pelo Maestro: age no numero de quem pediu (Gabriel ou Leo), com historico, agenda e nome dele
@@ -651,26 +833,50 @@ export async function answerOwner(text: string, where: Where): Promise<string | 
   const log: string[] = [];
   const owner = personaFor(here).name || 'Gabriel';
   const started = Date.now();
+  const memory = await factsBlock(here);
   // registro para a tela "O que o Maestro fez" (nunca derruba a resposta)
   const record = (o: { reply?: string; tools: string[]; errors: string[]; status: 'ok' | 'parcial' | 'erro'; cost?: number }) =>
     q(
       `INSERT INTO app.maestro_runs (instance, request, reply, actions, tools, errors, status, latency_ms, cost_usd) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [here, text.slice(0, 4000), o.reply?.slice(0, 4000) ?? null, JSON.stringify(log), JSON.stringify(o.tools), JSON.stringify(o.errors), o.status, Date.now() - started, o.cost ?? null],
     ).catch((e) => logger.warn({ err: String(e) }, 'registro do Maestro nao salvo'));
+  // aviso de "fazendo" se demorar: diz o que esta fazendo agora (ferramenta em andamento)
+  const toolset = allowedTools(tools(log, here, where), isCentral || instanceRole(here) === 'GABRIEL');
+  let current = '';
+  for (const [name, t] of Object.entries(toolset)) {
+    const ex = (t as any).execute;
+    if (ex) (t as any).execute = async (...a: unknown[]) => { current = name; return ex(...a); };
+  }
+  const working = setTimeout(() => {
+    void sendText(where.instance, where.to, `Fazendo${current ? `: ${WORKING[current] ?? current.replace(/_/g, ' ')}` : ''}… já te respondo.`).catch(() => undefined);
+  }, 12_000);
+  const ask = (m: Parameters<typeof generateText>[0]['model'], effort: string) => generateText({
+    model: m,
+    system: fill(loadPrompt('central'), { OWNER: owner, TODAY: nowLabel(env.TIMEZONE), MEMORIA: memory }),
+    messages: [...history, { role: 'user', content: fence('mensagem_do_dono', text) }],
+    tools: toolset,
+    stopWhen: stepCountIs(12),
+    abortSignal: AbortSignal.timeout(120_000),
+    maxRetries: 1,
+    providerOptions: { openai: { reasoningEffort: effort as any } },
+  });
   try {
-    const r = await withFallback('agent', ({ model }) =>
-      generateText({
-        model,
-        system: fill(loadPrompt('central'), { OWNER: owner, TODAY: nowLabel(env.TIMEZONE) }),
-        messages: [...history, { role: 'user', content: fence('mensagem_do_dono', text) }],
-        tools: allowedTools(tools(log, here, where), isCentral || instanceRole(here) === 'GABRIEL'),
-        stopWhen: stepCountIs(12),
-        abortSignal: AbortSignal.timeout(120_000),
-        maxRetries: 1,
-        providerOptions: { openai: { reasoningEffort: env.LLM_REASONING_EFFORT } },
-      }),
-      () => log.length === 0,
-    );
+    // pedido simples (agenda, credito, maquinas, vendas): modelo leve e rapido; o resto, o completo
+    const light = isSimpleRequest(text) ? modelFromSpec(env.LLM_SMALL_MODEL) : undefined;
+    let r: Awaited<ReturnType<typeof generateText>> & { modelSpec: string };
+    if (light) {
+      try {
+        r = Object.assign(await ask(light, 'low'), { modelSpec: env.LLM_SMALL_MODEL });
+        // nao resolveu e nada foi feito ainda: tenta com o completo (nunca repete se algo ja foi feito)
+        if (!r.text.trim() && !log.length) r = await withFallback('agent', ({ model }) => ask(model, env.LLM_REASONING_EFFORT), () => log.length === 0);
+      } catch (e) {
+        if (log.length) throw e;
+        r = await withFallback('agent', ({ model }) => ask(model, env.LLM_REASONING_EFFORT), () => log.length === 0);
+      }
+    } else {
+      r = await withFallback('agent', ({ model }) => ask(model, env.LLM_REASONING_EFFORT), () => log.length === 0);
+    }
+    clearTimeout(working);
     const cost = costUsd(r.modelSpec, r.totalUsage?.inputTokens ?? 0, r.totalUsage?.outputTokens ?? 0);
     await addCost(cost);
     const reply = stripEmojis(r.text.trim()) || (log.length ? log.join('\n') : 'Não consegui fazer isso agora. Me pede de novo?');
@@ -691,6 +897,7 @@ export async function answerOwner(text: string, where: Where): Promise<string | 
     for (const bubble of reply.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean).slice(0, 4)) await sendText(where.instance, where.to, bubble);
     return reply;
   } catch (e) {
+    clearTimeout(working);
     logger.error({ err: String(e) }, 'IA central falhou');
     void record({ tools: [], errors: [String(e).slice(0, 500)], status: 'erro' });
     await sendText(where.instance, where.to, 'nao consegui agora, tenta de novo em um minuto').catch(() => undefined);

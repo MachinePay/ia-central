@@ -1,5 +1,5 @@
 import { sendText } from '../channels/whatsapp/evolution.js';
-import { q } from '../lib/db.js';
+import { one, q } from '../lib/db.js';
 import { centralInstance, emailsByNumber, env, instanceRoles, personaFor } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
 import { ownPhone } from '../lib/owners.js';
@@ -79,6 +79,7 @@ async function numberBrief(instance: string, ours: string[], kind: 'manha' | 'no
     return h < 1 ? 'há pouco' : h < 24 ? `há ${h} h` : `há ${Math.floor(h / 24)} d`;
   };
   const s = stats ?? { convs: 0, sent: 0, drafts: 0, mine: 0 };
+  const gaps = await one<{ n: number }>(`SELECT count(*)::int n FROM app.knowledge_gaps WHERE resolved_at IS NULL AND (instance = $1 OR instance IS NULL)`, [instance]).catch(() => undefined);
   const lines = [
     `${persona.name}: ${plural(s.convs, 'conversa', 'conversas')} nas últimas 24 h, ${plural(s.sent, 'resposta enviada', 'respostas enviadas')} pela IA` +
       (s.drafts ? `, ${plural(s.drafts, 'rascunho', 'rascunhos')}` : '') + (s.mine ? `, ${plural(s.mine, 'mensagem sua', 'mensagens suas')}` : '') + '.',
@@ -86,6 +87,7 @@ async function numberBrief(instance: string, ours: string[], kind: 'manha' | 'no
     approvals.length ? `Aprovações esperando: ${approvals.map((a) => `#${a.code} (${a.name})`).join(', ')}.` : '',
     waiting.length ? `Esperando resposta: ${waiting.map((w) => `${w.name} (${ago(w.since)})`).join(', ')}.` : 'Ninguém esperando resposta.',
     ...(await agendaLines(instance, kind).catch(() => [] as string[])),
+    gaps?.n ? `A IA não soube responder ${plural(gaps.n, 'pergunta', 'perguntas')} de clientes. Me pede "perguntas sem resposta" que eu mostro e você responde aqui: ela aprende.` : '',
   ].filter(Boolean);
   return { instance, name: persona.name, text: lines.join('\n') };
 }

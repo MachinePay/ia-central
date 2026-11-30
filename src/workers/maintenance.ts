@@ -12,6 +12,8 @@ import { buildPersonaProfile, refreshContactTreatments } from '../memory/persona
 import { instanceRoles } from '../lib/env.js';
 import { sendDailyBrief } from '../owner/brief.js';
 import { sendDueReminders } from '../owner/agenda.js';
+import { runDueSchedules } from '../owner/schedules.js';
+import { weeklyMaestroReview } from '../owner/review.js';
 
 export async function scheduleMaintenance() {
   const every = (name: string, pattern: string) =>
@@ -31,6 +33,8 @@ export async function scheduleMaintenance() {
   await every('daily-brief', '0 8 * * *');             // resumo da manha de cada IA, no "Você" de cada numero
   await every('night-brief', '30 21 * * *');           // resumo da noite (com a agenda de amanha)
   await every('agenda-reminders', '* * * * *');        // lembretes da agenda (1 dia e 1 h antes, ou o que pediram)
+  await every('maestro-schedules', '* * * * *');       // pedidos agendados ao Maestro ("toda segunda as 8h...")
+  await every('maestro-review', '30 8 * * 1');         // revisao da semana do Maestro, segunda 8h30
 }
 
 export async function maintenanceWorker(job: Job) {
@@ -48,6 +52,8 @@ export async function maintenanceWorker(job: Job) {
     case 'daily-brief': { await sendDailyBrief('manha'); return; }
     case 'night-brief': { await sendDailyBrief('noite'); return; }
     case 'agenda-reminders': { await sendDueReminders(); return; }
+    case 'maestro-schedules': { await runDueSchedules(); return; }
+    case 'maestro-review': { await weeklyMaestroReview(); return; }
     case 'treatments': { await refreshContactTreatments(); return; }
     case 'personas': {
       for (const [inst, role] of instanceRoles()) if (role !== 'OFF') await buildPersonaProfile(inst).catch((e) => logger.warn({ err: String(e), inst }, 'perfil nao gerado'));
