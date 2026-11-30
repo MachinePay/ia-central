@@ -95,7 +95,7 @@ export async function checkOutput(o: {
   const issues: string[] = [];
   // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever
   if (/\b(sku|c[oó]digo do produto|c[oó]d\. ?do produto)\b/i.test(o.text)) issues.push('fala de SKU ou código do produto, que é interno: reescreva sem mencionar SKU nem código (use o nome do produto) e sem pedir isso ao cliente');
-  o.text = semSku(o.text);
+  o.text = semSku(limparInvisiveis(o.text));
   const evidence = o.evidence.join('\n') + JSON.stringify(o.facts ?? {});
   if (SENSITIVE_RE.some((r) => r.test(o.text))) issues.push('contém dado sensível (CPF/CNPJ/senha/token): remova');
   if (CLAIMS_HUMAN.test(o.text)) issues.push('nega ser IA: se perguntaram, diga com leveza que usa um assistente para responder rápido e que a pessoa acompanha tudo');
@@ -122,21 +122,38 @@ export async function checkOutput(o: {
   if (!issues.length) return { text: o.text, issues, blocked: false };
 
   try {
-    const r = await withFallback('small', ({ model }) =>
-      generateText({
-        model,
-        system: 'Você revisa uma mensagem de WhatsApp antes do envio. Reescreva corrigindo APENAS os problemas listados, mantendo tom, idioma (pt-BR), abreviações e o jeito simples de quem escreveu. Use palavras simples do dia a dia, sem reticências nem barra. Mensagens separadas por linha em branco. Devolva só o texto final, sem comentários.',
-        prompt: `${fence('problemas', issues.map((i) => `- ${i}`).join('\n'))}\n${fence('resposta', o.text)}\n${fence('dados_confirmados', evidence.slice(0, 6000))}`,
-        maxRetries: 1,
-        providerOptions: { openai: { reasoningEffort: 'minimal' } }, // so reescreve: resposta rapida
-      }),
-    );
-    await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
-    const fixed = semSku(r.text.trim());
-    // segunda passada so com regras: se ainda tem dado sensivel, afirma ser humano, esta em ingles ou tem erro tecnico, bloqueia
-    if (!fixed || SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed) || pareceIngles(fixed) || TECNICO_RE.test(fixed)) return { text: o.text, issues, blocked: true };
-    return { text: fixed, issues, blocked: false };
+    // o revisor as vezes devolve o raciocinio dele ("We must remove values... Let's produce.") em vez da mensagem:
+    // nada disso pode sair. Valida e tenta mais uma vez; se ainda vier ruim, segura e avisa o Gabriel.
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      const r = await withFallback('small', ({ model }) =>
+        generateText({
+          model,
+          system: [
+            'Você reescreve uma mensagem de WhatsApp que vai direto para um cliente brasileiro.',
+            'Corrija APENAS os problemas listados, mantendo o tom, as abreviações e o jeito simples de quem escreveu. Palavras simples do dia a dia, sem reticências nem barra. Mensagens separadas por linha em branco.',
+            'Sua resposta é enviada ao cliente exatamente como você escrever: responda SOMENTE com a mensagem final, em português do Brasil.',
+            'Nunca escreva em inglês, nunca explique o que mudou, nunca escreva instruções, planos ou comentários sobre a tarefa.',
+            tentativa ? 'ATENÇÃO: a tentativa anterior veio com comentários ou em inglês e foi descartada. Escreva só a mensagem ao cliente, em português.' : '',
+          ].filter(Boolean).join('\n'),
+          prompt: `${fence('problemas', issues.map((i) => `- ${i}`).join('\n'))}\n${fence('resposta', o.text)}\n${fence('dados_confirmados', evidence.slice(0, 6000))}`,
+          maxRetries: 1,
+          providerOptions: { openai: { reasoningEffort: 'low' } },
+        }),
+      );
+      await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
+      const fixed = semSku(limparInvisiveis(r.text).trim());
+      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed)) continue;
+      // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
+      if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };
+      return { text: fixed, issues, blocked: false };
+    }
+    return { text: o.text, issues, blocked: true };
   } catch {
     return { text: o.text, issues, blocked: true };
   }
 }
+
+/** Caracteres invisiveis (zero-width, separadores) que o modelo as vezes poe no comeco. */
+const limparInvisiveis = (t: string) => t.replace(/[​-‏⁠-⁤﻿]/g, '');
+/** Texto que fala da tarefa em vez de falar com o cliente. */
+const META_RE = /\b(reescrev\w*|problemas listados|keep tone|let's produce|rewrite|we must|the user|o revisor|mensagem reescrita|vers[aã]o final:)\b/i;
