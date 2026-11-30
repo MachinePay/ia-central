@@ -10,7 +10,7 @@ import { fill, loadPrompt } from './prompts.js';
 
 const PROMPT_FILE: Record<Specialist, string> = { JOAO: 'joao', CLARA: 'clara', GABRIEL: 'gabriel' };
 const AGENT_TIMEOUT_MS = 60_000;
-const MAX_STEPS = 6;
+const MAX_STEPS = 8;
 
 export type AgentResult = {
   text: string;
@@ -88,6 +88,8 @@ export async function runAgent(agent: Specialist, pack: ContextPack, o: { intern
       messages,
       tools: toolsFor(agent, ctx),
       stopWhen: [stepCountIs(MAX_STEPS), () => !!ctx.handoff],
+      // ultima etapa: sem ferramentas, ela TEM que escrever para o cliente (senao a resposta sai vazia e o cliente fica esperando)
+      prepareStep: ({ stepNumber }) => (stepNumber >= MAX_STEPS - 1 && !ctx.handoff ? { toolChoice: 'none' as const } : undefined),
       abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
       maxRetries: 1,
       // atendimento precisa de resposta rapida: raciocinio curto nos modelos que suportam

@@ -105,14 +105,25 @@ export type ClientePedido = { nome: string; telefone?: string; documento?: strin
 
 /** Acha o produto do catalogo pelo SKU (exato) ou pelo nome. */
 export async function acharProduto(ref: string): Promise<GkProduto | { varios: string[] } | undefined> {
-  const r = await catalogo({ busca: ref });
-  const bySku = r.produtos.find((p) => p.sku.toLowerCase() === ref.trim().toLowerCase());
-  if (bySku) return bySku;
-  const exact = r.produtos.filter((p) => p.nome.toLowerCase() === ref.trim().toLowerCase());
-  if (exact.length === 1) return exact[0];
-  if (r.produtos.length === 1) return r.produtos[0];
-  if (r.produtos.length > 1) return { varios: r.produtos.slice(0, 8).map(produtoLinha) };
-  return undefined;
+  // a IA manda de varios jeitos: "SKU 45625", "Bolinha 32mm 001", "001 (Bolinha pula pula de 32mm)"
+  const norm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const clean = ref.replace(/^\s*sku[:\s#]*/i, '').trim();
+  const words = norm(clean).replace(/[()"”“,.;:]/g, ' ').split(/\s+/).filter(Boolean);
+  const hay = (p: GkProduto) => norm(`${p.nome} ${p.descricao ?? ''} ${p.sku} ${p.categoria ?? ''}`);
+  const tries = [...new Set([clean, clean.replace(/\(.*?\)/g, ' ').replace(/\s+/g, ' ').trim(), ...(clean.match(/\b\d{3,6}\b/g) ?? [])])].filter(Boolean);
+  let varios: string[] | undefined;
+  for (const t of tries) {
+    const r = await catalogo({ busca: t });
+    const bySku = r.produtos.find((p) => p.sku.toLowerCase() === t.toLowerCase());
+    if (bySku) return bySku;
+    const exact = r.produtos.filter((p) => [norm(p.nome), norm(`${p.nome} (${p.descricao ?? ''})`)].includes(norm(clean)));
+    if (exact.length === 1) return exact[0];
+    const all = r.produtos.filter((p) => words.every((w) => hay(p).includes(w)));
+    if (all.length === 1) return all[0];
+    if (r.produtos.length === 1) return r.produtos[0];
+    if (!varios && r.produtos.length > 1) varios = r.produtos.slice(0, 8).map(produtoLinha);
+  }
+  return varios ? { varios } : undefined;
 }
 
 export type PedidoResumo = { id: string; numero: number; tipo: string; total: number; subtotal?: number; frete?: number; itens: Array<{ nome: string; quantidade: number; unidadesPacote: number; precoUnitario: number; total: number }> };
@@ -138,7 +149,8 @@ export async function cotarFrete(cep: string, itens: ItemPedido[]) {
   let subtotal = 0;
   for (const it of itens) {
     const p = await acharProduto(it.produto);
-    if (!p || 'varios' in p) return { erro: `Não identifiquei "${it.produto}" no catálogo para calcular o frete.` };
+    if (!p) return { erro: `Não identifiquei "${it.produto}" no catálogo para calcular o frete. Mande só o número do SKU.` };
+    if ('varios' in p) return { erro: `"${it.produto}" bate com vários produtos. Mande o SKU (só o número) de um destes:`, opcoes: p.varios };
     resolved.push({ produtoId: p.id, quantidade: it.pacotes });
     subtotal += p.precoVenda * (p.unidadesPacote || 1) * it.pacotes;
   }
