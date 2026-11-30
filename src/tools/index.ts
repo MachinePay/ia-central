@@ -168,6 +168,48 @@ function joaoTools(ctx: ToolCtx): ToolSet {
     ctx.contact.logins = { ...(ctx.contact.logins ?? {}), [sistema]: v } as any;
     await q(`UPDATE contacts SET logins = jsonb_set(coalesce(logins, '{}'), $2::text[], $3::jsonb) WHERE id = $1`, [ctx.contact.id, [sistema], JSON.stringify(v)]);
   };
+  // login confirmado vale 12 h nesta conversa (nao pergunta de novo a cada pedido)
+  const confirmadoGk = () => {
+    const id = facts().login_confirmado_girakids;
+    const em = Date.parse(String(facts().login_confirmado_girakids_em ?? ''));
+    return id && (!Number.isFinite(em) || Date.now() - em < 12 * 3600_000) ? String(id) : undefined;
+  };
+  const confirmarGk = async (c: { id: string; email?: string | null; nome: string; documento?: string | null }) => {
+    await salvarLogin('girakids', { id: c.id, email: c.email ?? null, nome: c.nome, documento: c.documento ?? null });
+    await setFact('login_confirmado_girakids', c.id);
+    await setFact('login_confirmado_girakids_em', new Date().toISOString());
+  };
+  // o cliente ja disse qual e o cadastro (nome completo, e-mail ou CPF/CNPJ, inclusive em audio) ou ja respondeu "sim" ao "seu login e X?"
+  const clienteJaDisse = async (c: { email?: string | null; nome?: string; documento?: string | null }): Promise<boolean> => {
+    const norm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const dig = (t: string) => t.replace(/\D/g, '');
+    const email = norm(c.email ?? '').trim();
+    const doc = dig(c.documento ?? '');
+    const nome = norm(c.nome ?? '').split(/\s+/).filter((w) => w.length >= 3);
+    const fala = (t: string) => {
+      const n = norm(t);
+      return (!!email && n.includes(email)) || (doc.length >= 11 && dig(t).includes(doc)) || (nome.length >= 2 && nome.every((w) => n.includes(w)));
+    };
+    const ms = await recentMessages(ctx.thread.id, 20).catch(() => []);
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      if (m.direction === 'INBOUND' && fala(m.content)) return true;
+      if (m.direction === 'OUTBOUND' && fala(m.content) && /login|cadastro/i.test(m.content)) {
+        const resp = ms.slice(i + 1).find((x) => x.direction === 'INBOUND');
+        if (resp && /^\W*(sim|isso|e esse|é esse|e sim|é sim|esse mesmo|e o meu|é o meu|correto|certo|exato|confirmo|pode)/i.test(norm(resp.content).replace(/^\[audio transcrito[^\]]*\]:\s*/i, ''))) return true;
+        if (resp && /(esse mesmo|e esse|é esse|e o meu|é o meu|login e esse|login é esse)/i.test(resp.content)) return true;
+      }
+    }
+    return false;
+  };
+  /** Confirmado ou, se o cliente ja disse, confirma sozinho. */
+  const loginOk = async (): Promise<string | undefined> => {
+    const ja = confirmadoGk();
+    if (ja) return ja;
+    const c = (ctx.contact.logins as any)?.girakids;
+    if (c && (await clienteJaDisse(c))) { await confirmarGk(c); return String(c.id); }
+    return undefined;
+  };
   return {
     girakids_criar_conta: tool({
       description: `Cria a conta (login) do cliente no site da Girakids quando ele não tem cadastro. Chame com o que já souber da conversa (não peça de novo).
@@ -195,8 +237,7 @@ Se faltar algo, a ferramenta devolve só o que falta: peça tudo isso numa mensa
         const existentes = await buscarContaCliente(dados.email).catch(() => [] as ContaGirakids[]);
         if (existentes.length) return { erro: `Já existe conta com esse e-mail: ${contaLinha(existentes[0])}. Pergunte se é dele e confirme com login_cliente.`, cliente_id: existentes[0].id };
         const { conta, senha } = await criarContaCliente(dados as any);
-        await salvarLogin('girakids', { id: conta.id, email: conta.email, nome: conta.nome, documento: conta.documento ?? null });
-        await setFact('login_confirmado_girakids', conta.id);
+        await confirmarGk(conta);
         // login e senha saem direto pelo sistema (a IA nao escreve senha); no historico a senha fica omitida
         let enviado = false;
         if (ctx.thread.channel === 'WHATSAPP' && ctx.contact.phone) {
@@ -234,10 +275,10 @@ Dá para trocar a senha no site depois.`;
           const contas: ContaGirakids[] = facts().contas_girakids ?? [];
           const c = contas.find((x) => x.id === String(cliente_id)) ?? (salvo && (!cliente_id || salvo.id === String(cliente_id)) ? salvo : undefined);
           if (!c) return { erro: 'Essa conta não está entre as encontradas. Busque de novo (acao=buscar).' };
-          await salvarLogin('girakids', { id: c.id, email: c.email, nome: c.nome, documento: c.documento ?? null });
-          await setFact('login_confirmado_girakids', c.id);
+          await confirmarGk(c as ContaGirakids);
           return { ok: true, salvo: contaLinha(c as ContaGirakids), proximo: 'Login confirmado. Pode montar o orçamento ou fechar o pedido.' };
         }
+        if (acao === 'ver' && salvo && (await loginOk())) return { salvo: contaLinha(salvo), confirmado: true, proximo: 'Login JÁ confirmado (o cliente já disse ou já respondeu sim). NÃO pergunte o login de novo: siga com o pedido.' };
         if (acao === 'ver' && salvo) return { salvo: contaLinha(salvo), pergunte: `Antes de tirar o pedido, pergunte: "seu login é ${loginDe(salvo)}?" Quando ele confirmar, chame acao=confirmar.` };
         const termo = acao === 'buscar' ? (busca ?? '') : (ctx.contact.phone ?? '').replace(/\D/g, '').slice(-9);
         const contas = termo ? await buscarContaCliente(termo) : [];
@@ -245,6 +286,10 @@ Dá para trocar a senha no site depois.`;
         if (!contas.length) return acao === 'buscar'
           ? { contas: [], resultado: `NÃO EXISTE conta com "${busca}" no site. Não peça esse dado de novo. Diga ao cliente que não achou cadastro e ofereça criar a conta agora: use girakids_criar_conta com o que já tem e peça numa mensagem só o que faltar.` }
           : { contas: [], pergunte: 'Não achei conta pelo telefone. Peça o e-mail de login ou o CPF/CNPJ do cadastro no site (uma vez só) e busque com acao=buscar.' };
+        if (contas.length === 1 && (await clienteJaDisse(contas[0]))) {
+          await confirmarGk(contas[0]);
+          return { contas: contas.map(contaLinha), confirmado: true, proximo: 'O cliente já disse que é este cadastro: login confirmado. NÃO pergunte "seu cadastro é…?"; siga com o pedido.' };
+        }
         if (contas.length === 1 && acao === 'buscar') return { contas: contas.map(contaLinha), cliente_id: contas[0].id, pergunte: `Achei. Pergunte: "seu cadastro é ${contas[0].nome} (${loginDe(contas[0])})?" Com o sim, chame acao=confirmar com este cliente_id.` };
         return { contas: contas.slice(0, 8).map(contaLinha), pergunte: contas.length === 1 ? `Pergunte: "seu cadastro é ${contas[0].nome} (${loginDe(contas[0])})?"` : 'Pergunte qual é o cadastro dele, mostrando o nome e o login de cada um.' };
       }),
@@ -292,7 +337,7 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
       execute: wrap(ctx, 'girakids_orcamento', async ({ itens, cliente, entrega, pagamento, parcelas, observacoes }) => {
         const conta = (ctx.contact.logins as any)?.girakids;
         if (!conta) return { erro: 'Antes do orçamento identifique o login do cliente: use login_cliente (sistema girakids, acao ver).' };
-        if (!facts().login_confirmado_girakids) return { erro: `Antes do orçamento confirme o cadastro: pergunte "seu login é ${loginDe(conta)}?" e chame login_cliente acao confirmar.` };
+        if (!(await loginOk())) return { erro: `Antes do orçamento confirme o cadastro: pergunte "seu login é ${loginDe(conta)}?" e chame login_cliente acao confirmar.` };
         // nome, documento e e-mail vem da conta confirmada (nunca de outra pessoa citada na conversa); endereco pode ser o novo que o cliente passou
         const r = await montarOrcamento({
           itens, entrega, pagamento, parcelas, observacoes, via: `WhatsApp ${ctx.thread.instance}`, clienteId: conta.id,
@@ -330,10 +375,10 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
       execute: wrap(ctx, 'girakids_aprovar_orcamento', async ({ orcamento_id, pix }) => {
         const id = orcamento_id ?? (ctx.thread.facts as any)?.orcamento_girakids;
         if (!id) return { erro: 'Não há orçamento nesta conversa. Monte um com girakids_orcamento.' };
-        if (!facts().login_confirmado_girakids) { const c = (ctx.contact.logins as any)?.girakids; return { erro: `Antes de tirar o pedido pergunte "seu login é ${c ? loginDe(c) : '(peça o login)'}?" e confirme com login_cliente (acao confirmar).` }; }
-        if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== facts().login_confirmado_girakids) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
+        if (!(await loginOk())) { const c = (ctx.contact.logins as any)?.girakids; return { erro: `Antes de tirar o pedido pergunte "seu login é ${c ? loginDe(c) : '(peça o login)'}?" e confirme com login_cliente (acao confirmar).` }; }
+        if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== confirmadoGk()) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
         const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined, threadId: ctx.thread.id, pix });
-        await setFact('login_confirmado_girakids', null); // proximo pedido: pergunta o login de novo
+        // login continua confirmado (12 h) para o proximo pedido desta conversa: nao pergunta de novo
         const pg = r.pagamento ?? '';
         const enviado = /enviad[oa] ao cliente/.test(pg);
         return {
