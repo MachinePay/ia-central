@@ -22,6 +22,8 @@ import { route, switchLimitReached, type RouteDecision } from '../routing/route.
 
 const LOCK_MS = 90_000;
 const SUMMARY_EVERY = 10;
+const MAX_EMPTY_RETRIES = 2;
+const emptyKey = (threadId: string, lastSeen: unknown) => `empty-retry:${threadId}:${String(lastSeen ?? '')}`;
 
 type RunLog = {
   agent: Agent; model: string; route: unknown; toolCalls: unknown[]; inTok: number; outTok: number;
@@ -52,6 +54,11 @@ export async function respondWorker(job: Job) {
   } catch (e) {
     logger.error({ err: e, threadId }, 'falha na execucao do agente');
     await saveRun(threadId, { agent: 'LEO', model: '-', route: null, toolCalls: [], inTok: 0, outTok: 0, latency: Date.now() - started, outcome: 'ERROR', error: String(e).slice(0, 1000) });
+    // ultima tentativa falhou: o cliente ficaria sem resposta, entao o dono fica sabendo
+    if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
+      const t = await getThread(threadId).catch(() => undefined);
+      if (t) await notifyGabriel(`⚠️ A IA deu erro ${job.opts.attempts ?? 1} vezes tentando responder uma conversa em ${t.instance}. Dá uma olhada no painel: o cliente pode estar sem resposta.`, t.instance).catch(() => undefined);
+    }
     throw e;
   } finally {
     await releaseLock(keys.lock(threadId), token);
@@ -123,6 +130,10 @@ async function respond(threadId: string, started: number) {
     }
     // o cliente ja ve "digitando..." enquanto a resposta e pensada
     if (thread.channel === 'WHATSAPP') void sendPresence(thread.instance, thread.external_id, 20_000);
+    const tries = Number((await redis.get(emptyKey(threadId, lastSeen))) ?? 0);
+    if (tries > 0) {
+      decision.internalNote = `${decision.internalNote ?? ''}\nATENÇÃO: na tentativa anterior você terminou sem escrever nada e o cliente ficou sem resposta. Agora escreva a mensagem para o cliente (se ainda falta informação, diga o que já tem e o que vai fazer).`.trim();
+    }
     const out = await runWithHandoff(agent, thread, pack, decision);
     result = out.result;
     agent = out.agent;
@@ -132,9 +143,19 @@ async function respond(threadId: string, started: number) {
   }
 
   if (!reply) {
-    await saveRun(threadId, runLog(agent, result, routeLog, started, 'DISCARDED', '', 'resposta vazia'));
+    // nunca deixar o cliente sem resposta: tenta de novo (ate 2 vezes); se ainda assim nao sair, avisa o dono
+    const n = await redis.incr(emptyKey(threadId, lastSeen));
+    await redis.expire(emptyKey(threadId, lastSeen), 1800);
+    if (n <= MAX_EMPTY_RETRIES) {
+      await saveRun(threadId, runLog(agent, result, routeLog, started, 'DISCARDED', '', `resposta vazia, tentando de novo (${n})`));
+      await enqueueRespond(threadId, thread.channel, { now: true });
+    } else {
+      await saveRun(threadId, runLog(agent, result, routeLog, started, 'ESCALATED', '', 'resposta vazia depois de varias tentativas'));
+      await notifyGabriel(`⚠️ A IA não conseguiu responder ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} depois de ${n} tentativas. Responde você, por favor: o cliente está esperando.`, thread.instance).catch(() => undefined);
+    }
     return;
   }
+  await redis.del(emptyKey(threadId, lastSeen));
 
   const check = await checkOutput({
     text: reply, channel: thread.channel, agent, evidence: result?.ctx.evidence ?? [],

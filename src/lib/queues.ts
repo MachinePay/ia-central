@@ -33,7 +33,7 @@ export async function enqueueRespond(threadId: string, channel: 'WHATSAPP' | 'GM
     {
       delay,
       deduplication: { id: `respond:${threadId}`, ttl: delay + 1000, extend: true, replace: true },
-      attempts: 2,
+      attempts: 3,
       backoff: { type: 'fixed', delay: 5000 },
       removeOnComplete: true,
     },
