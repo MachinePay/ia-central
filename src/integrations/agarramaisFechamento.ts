@@ -153,7 +153,9 @@ export async function resumoBlynkLoja(loja: Loja, mes?: string) {
       parcial: m.origem === 'mes_atual_parcial',
     };
   } catch (e) {
-    return { erro: String((e as Error).message).replace(/^AgarraMais respondeu \d+ em [^:]+: /, '').slice(0, 200) };
+    const msg = String((e as Error).message);
+    const dentro = msg.match(/"error"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1]?.replace(/\\"/g, '"');
+    return { erro: (dentro ?? msg.replace(/^AgarraMais respondeu \d+ em [^:]+: /, '')).replace(/\s*Vincule em .*$/, '').slice(0, 200) };
   }
 }
 
