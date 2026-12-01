@@ -24,7 +24,7 @@ import { factsBlock, removeFact, saveFact } from './memory.js';
 import { addSchedule, cancelSchedule, describe as describeSchedule, listSchedules, type Repeat } from './schedules.js';
 import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarOrcamento, numeroVendedor } from '../integrations/vendas.js';
 import { catalogoPrimeplush, orcarPrimeplush, primeplush, primeplushAdmin, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
-import { acharMaquinas, desfazerFechamento, enviarCredito, fecharCompactPay, fecharMaquina, previaFechamentoCompactPay, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
+import { acharMaquinas, vendasEmAberto, desfazerFechamento, enviarCredito, fecharCompactPay, fecharMaquina, previaFechamentoCompactPay, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
 import { acharLoja, agarramais, agarramaisLigada, lojas } from '../integrations/agarramais.js';
 import { prepararMovimentacao, registrarMovimentacao } from '../integrations/agarramaisMovimentacao.js';
 import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquinas, registrarMaquinas, registrarTotalLoja, resumoBlynkLoja } from '../integrations/agarramaisFechamento.js';
@@ -132,13 +132,16 @@ async function rankByTalk(instance: string, people: Array<{ phone: string; name:
 }
 
 // acao que mexe em dinheiro (fechamento) so vale se a mensagem que acabou de chegar manda fazer
-const MANDA_FAZER = /\b(sim|pode|fecha|fechar|fechamentos?|confirm\w*|manda|faz|fa[cç]a|isso|ok|bora|vai|beleza|certo|claro|desfaz\w*|libera\w*)\b/i;
+const ORDEM = /\b(sim|pode|fech[ae]m?|fecho|faz|fa[cç]a|desfaz|desfa[cç]a|confirm[oa]|confirmado|bora|ok|beleza|isso|manda ver|vai l[aá])\b/i;
+// pergunta ("você fez o fechamento?", "já está fechado?", "por que mandou de novo?") nunca executa
+const PERGUNTA = /\?|\b(voc[eê]\s+(j[aá]\s+)?(fez|fechou|mandou|desfez|feche?i)|j[aá]\s+(fechou|fez|est[aá]|t[aá]|foi)|(est[aá]|t[aá]|foi|ficou|ficaram|est[aã]o|foram)\s+(tudo\s+|todas?\s+)?fechad|por\s*qu[eê]|porque|ser[aá]\s+que|como\s+(est[aá]|t[aá]|ficou))/i;
+export const mandouFazerAcao = (pedido: string) => ORDEM.test(pedido) && !PERGUNTA.test(pedido);
 
 const semAcento = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 function tools(log: string[], here: string, where?: Where, pedido = '') {
   const done = (s: string) => { log.push(s); return s; };
-  const mandouFazer = MANDA_FAZER.test(pedido);
+  const mandouFazer = mandouFazerAcao(pedido);
   const diasAtras = (n: number) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date(Date.now() - n * 86400_000));
   const umaMaquina = async (busca: string, plataforma?: string) => {
     const found = (await acharMaquinas(busca, plataforma as Plataforma | undefined)).filter((m) => m.plataforma !== 'compactpay');
@@ -528,11 +531,29 @@ Confirme antes em uma linha (máquina, período e valor). Só chame com confirma
         const ini = desde ?? diasAtras(30);
         const alvo = `${m.nome} [${m.id}] (${PLATAFORMAS[m.plataforma]}${m.cliente ? `, ${m.cliente}` : ''}) de ${ini.split('-').reverse().join('/')} até ${ate ? ate.split('-').reverse().join('/') : 'agora'}`;
         if (!confirmado || !mandouFazer) return { confirmar: `Confirma o fechamento da ${alvo}? Mando o PDF antes.` };
+        // ja fechada (nada em aberto no periodo): nao fecha de novo nem manda PDF
+        const abertas = await vendasEmAberto(m, ini, ate).catch(() => undefined);
+        if (abertas === 0) return { ok: done(`já estava fechada, nada em aberto: ${alvo}`) };
         const pdf = await mandarPdf(m, ini, ate).catch((e) => `PDF não foi gerado (${String((e as Error).message ?? e).slice(0, 120)})`);
         const r = await fecharMaquina(m, ini, ate);
         return r.ok
           ? { ok: done(`fechamento feito: ${alvo} · bruto antes ${r.bruto_antes ?? '-'} · comissão ${r.comissao} · ${pdf}`), desfazer: 'Se precisar, dá para desfazer com maquina_desfazer_fechamento (mesmo período).' }
           : { erro: `o painel não fechou: ${r.mensagem}`, pdf };
+      },
+    }),
+    maquinas_conferir_fechamento: tool({
+      description: 'CONFERE (não fecha, não manda PDF) se máquinas da MachinePay/Machine Coin estão fechadas num período: quantas vendas ainda estão em aberto em cada uma. Use para "já fechou?", "está tudo fechado?". buscas = nomes ou números de caixa; desde/ate = AAAA-MM-DD.',
+      inputSchema: z.object({ buscas: z.array(z.string().min(1)).min(1).max(40), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }),
+      execute: async ({ buscas, desde, ate }) => {
+        const out: string[] = [];
+        for (const b of buscas) {
+          const m = await umaMaquina(b);
+          if ('erro' in m) { out.push(`${b}: não achei`); continue; }
+          if ('varias' in m) { out.push(`${b}: mais de uma (${m.varias.slice(0, 3).join(' / ')})`); continue; }
+          const n = await vendasEmAberto(m, desde, ate).catch(() => undefined);
+          out.push(`${m.nome} [${m.id}]: ${n === undefined ? 'não consegui conferir' : n === 0 ? 'fechada' : `${n} vendas em aberto`}`);
+        }
+        return { periodo: `${desde} até ${ate ?? 'agora'}`, maquinas: out };
       },
     }),
     maquina_desfazer_fechamento: tool({
@@ -964,7 +985,7 @@ function allowedTools<T extends Record<string, unknown>>(all: T, full: boolean):
 /** O que dizer no aviso de "fazendo" para cada ferramenta em andamento. */
 const WORKING: Record<string, string> = {
   maquinas_listar: 'puxando as máquinas', maquina_status: 'vendo a máquina', maquina_credito: 'mandando o crédito', maquina_extrato_pdf: 'gerando o extrato',
-  maquina_fechamento: 'fazendo o fechamento', enviar_mensagem: 'mandando a mensagem', girakids_vendas: 'puxando as vendas da Girakids',
+  maquina_fechamento: 'fazendo o fechamento', maquinas_conferir_fechamento: 'conferindo os fechamentos', enviar_mensagem: 'mandando a mensagem', girakids_vendas: 'puxando as vendas da Girakids',
   girakids_orcamento: 'montando o orçamento', girakids_buscar_cliente: 'procurando o cliente na Girakids', girakids_frete: 'cotando o frete',
   agarramais_faturamento: 'puxando o faturamento da AgarraMais', sistemas_consultar: 'consultando o sistema', sistemas_executar: 'alterando no sistema',
   ler_conversa: 'lendo a conversa', contato_buscar: 'procurando o contato', gk_cobrancas_mes: 'puxando as cobranças',

@@ -249,6 +249,15 @@ export async function extratoMaquina(m: Maquina, inicio: string, ate?: string) {
   return { inicio, fim, transacoes: t.transacoes as any[], quantidade: t.quantidade as number, total: t.total as number, totais: s as any, comissao, html, base: ses.base, headers: ses.H };
 }
 
+/** Quantas vendas ainda estao em aberto (nao fechadas) no periodo, pelo resumo do painel. */
+export function vendasEmAberto(m: Maquina, inicio: string, ate?: string): Promise<number | undefined> {
+  return umaPorVez(async () => {
+    const e = await extratoMaquina(m, inicio, ate);
+    const n = e.html.match(/Quantidade de Vendas:\s*<span>(\d+)/)?.[1];
+    return n === undefined ? undefined : Number(n);
+  });
+}
+
 /** PDF do extrato no mesmo layout da impressao do painel (botao imprimir da tela Extrato · Recebimentos). */
 export function pdfExtratoMaquina(m: Maquina, inicio: string, ate?: string): Promise<{ pdf: Buffer; resumo: string }> {
   return umaPorVez(async () => {
