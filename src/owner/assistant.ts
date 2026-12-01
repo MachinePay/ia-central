@@ -24,7 +24,7 @@ import { factsBlock, removeFact, saveFact } from './memory.js';
 import { addSchedule, cancelSchedule, describe as describeSchedule, listSchedules, type Repeat } from './schedules.js';
 import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarOrcamento, numeroVendedor } from '../integrations/vendas.js';
 import { catalogoPrimeplush, orcarPrimeplush, primeplush, primeplushAdmin, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
-import { acharMaquinas, desfazerFechamento, enviarCredito, fecharMaquina, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
+import { acharMaquinas, desfazerFechamento, enviarCredito, fecharCompactPay, fecharMaquina, previaFechamentoCompactPay, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
 import { acharLoja, agarramais, agarramaisLigada, lojas } from '../integrations/agarramais.js';
 import { prepararMovimentacao, registrarMovimentacao } from '../integrations/agarramaisMovimentacao.js';
 import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquinas, registrarMaquinas, registrarTotalLoja } from '../integrations/agarramaisFechamento.js';
@@ -493,11 +493,30 @@ Ele pode pedir direto e já confirmado ("manda 5 reais na máquina 123, pode man
       },
     }),
     maquina_fechamento: tool({
-      description: `Faz o FECHAMENTO de uma máquina da MachinePay ou Machine Coin (igual ao botão do painel): antes manda o PDF do extrato aqui no WhatsApp, depois fecha o período (desde, padrão últimos 30 dias, até agora). As vendas saem do bruto; dá para desfazer com maquina_desfazer_fechamento.
-Confirme antes em uma linha (máquina, número, período). Só chame com confirmado=true depois do sim. Se ele já pediu confirmando ("fecha a máquina X, pode fazer"), confirmado=true.`,
-      inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), confirmado: z.boolean().default(false) }),
-      execute: async ({ busca, plataforma, desde, confirmado }) => {
-        const m = await umaMaquina(busca, plataforma);
+      description: `Faz o FECHAMENTO de uma máquina da MachinePay, Machine Coin ou CompactPay.
+MachinePay/Machine Coin (igual ao botão do painel): antes manda o PDF do extrato aqui no WhatsApp, depois fecha o período (desde, padrão últimos 30 dias, até agora). As vendas saem do bruto; dá para desfazer com maquina_desfazer_fechamento.
+CompactPay (pela API): mostra o que está em aberto no período e fecha (desde/ate, padrão últimos 30 dias até hoje); as vendas ficam marcadas como fechadas, nada é apagado.
+Confirme antes em uma linha (máquina, período e valor). Só chame com confirmado=true depois do sim. Se ele já pediu confirmando ("fecha a máquina X, pode fazer"), confirmado=true.`,
+      inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin', 'compactpay']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), confirmado: z.boolean().default(false) }),
+      execute: async ({ busca, plataforma, desde, ate, confirmado }) => {
+        // CompactPay: pela API (o painel cyberpix e so da MachinePay/Machine Coin)
+        const cps = plataforma === 'machinepay' || plataforma === 'machinecoin' ? [] : (await acharMaquinas(busca, 'compactpay' as Plataforma).catch(() => [])).filter((x) => x.plataforma === 'compactpay');
+        const painel = plataforma === 'compactpay' ? [] : (await acharMaquinas(busca, plataforma as Plataforma | undefined).catch(() => [])).filter((x) => x.plataforma !== 'compactpay');
+        if (cps.length && (plataforma === 'compactpay' || !painel.length)) {
+          if (cps.length > 1) return { varias: cps.slice(0, 10).map((x) => `CompactPay · ${x.nome} [${x.id}]${x.cliente ? ` · ${x.cliente}` : ''}`), pedir: 'Pergunte qual delas.' };
+          const m = cps[0];
+          const ini = desde ?? diasAtras(30);
+          const fim = ate ?? new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+          const p = await previaFechamentoCompactPay(m, ini, fim);
+          const alvo = `${m.nome} [${m.id}] (CompactPay${m.cliente ? `, ${m.cliente}` : ''}) de ${ini.split('-').reverse().join('/')} a ${fim.split('-').reverse().join('/')}`;
+          if (!confirmado) return { confirmar: `Confirma o fechamento da ${alvo}? ${p.resumo}.` };
+          const r = await fecharCompactPay(m, ini, fim);
+          if (r.jaExistia) return { ok: done(`esse período já estava fechado na CompactPay: ${alvo}`) };
+          return r.ok
+            ? { ok: done(`fechamento feito na CompactPay: ${alvo} · ${p.resumo}`), desfazer: r.fechamentoId ? `Se precisar desfazer: sistemas_executar DELETE /maquinas/${m.id}/fechamentos/${r.fechamentoId} (compactpay).` : undefined }
+            : { erro: 'a CompactPay não confirmou o fechamento' };
+        }
+        const m = await umaMaquina(busca, plataforma === 'compactpay' ? undefined : plataforma);
         if ('erro' in m || 'varias' in m) return m;
         const ini = desde ?? diasAtras(30);
         const alvo = `${m.nome} [${m.id}] (${PLATAFORMAS[m.plataforma]}${m.cliente ? `, ${m.cliente}` : ''}) de ${ini.split('-').reverse().join('/')} até agora`;
@@ -651,12 +670,13 @@ Preencha o que o dono disse: quantidade_atual (o que tem na máquina antes de ab
 
     // ------------------------------------------------------------ consulta livre nos sistemas (chave de API)
     sistemas_rotas: tool({
-      description: 'Lista as rotas de leitura de um sistema (Girakids, AgarraMais, Grupo GK, CompactPay, PrimePlush; na PrimePlush o caminho começa com /api), com o que cada uma traz. Use antes de sistemas_consultar quando nenhuma ferramenta pronta responde a pergunta. filtro: palavra para estreitar (ex.: "pedido", "estoque", "maquina").',
-      inputSchema: z.object({ sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay', 'primeplush']), filtro: z.string().optional() }),
-      execute: async ({ sistema, filtro }) => {
-        const f = filtro?.toLowerCase();
-        const rotas = ROTAS_SISTEMAS[sistema].filter(([r, n]) => !f || `${r} ${n}`.toLowerCase().includes(f));
-        return { sistema, rotas: rotas.slice(0, 60).map(([r, n]) => (n ? `GET ${r} · ${n}` : `GET ${r}`)), total: rotas.length };
+      description: 'Lista TODAS as rotas de um sistema (Girakids, AgarraMais, Grupo GK, CompactPay, PrimePlush): de leitura (GET, use sistemas_consultar) e de ação (POST/PUT/PATCH/DELETE, use sistemas_executar), com o que cada uma faz. Na PrimePlush o caminho começa com /api. filtro: palavra para estreitar (ex.: "fechamento", "pedido", "estoque", "maquina"); metodo: só um tipo. Use sempre que nenhuma ferramenta pronta faz o que o dono pediu: o acesso é total.',
+      inputSchema: z.object({ sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay', 'primeplush']), filtro: z.string().optional(), metodo: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).optional() }),
+      execute: async ({ sistema, filtro, metodo }) => {
+        const sem = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+        const f = filtro ? sem(filtro) : '';
+        const rotas = ROTAS_SISTEMAS[sistema].filter(([m, r, n]) => (!metodo || m === metodo) && (!f || sem(`${r} ${n}`).includes(f)));
+        return { sistema, rotas: rotas.slice(0, 80).map(([m, r, n]) => `${m} ${r}${n ? ` · ${n}` : ''}`), total: rotas.length, obs: rotas.length > 80 ? 'Muitas rotas: use filtro ou metodo para achar a certa.' : undefined };
       },
     }),
     sistemas_consultar: tool({

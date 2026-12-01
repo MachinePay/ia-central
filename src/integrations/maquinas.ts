@@ -160,6 +160,24 @@ export async function statusMaquina(m: Maquina) {
   return { online: !!st.online, status: st.status, ultimaVenda: m.ultimaVenda, faturamentoHoje: m.vendasHoje };
 }
 
+// ------------------------------------------------------------------ fechamento CompactPay (API, nao painel)
+/** O que a CompactPay tem em aberto no periodo (as vendas ainda nao fechadas). */
+export async function previaFechamentoCompactPay(m: Maquina, inicio: string, fim: string) {
+  const d: any = await cp.consultarFechamentoCompactPay({ compactPayId: m.id, inicio, fim, apenasAbertas: true });
+  const brl2 = (n: number) => `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return {
+    total: Number(d.total || 0), quantidade: d.quantidade ?? null,
+    resumo: `${brl2(d.total)} em aberto (pix ${brl2(d.pix)}, cartão ${brl2(d.cartao)}${d.app ? `, app ${brl2(d.app)}` : ''}${d.fisico ? `, físico ${d.maquinaFicha ? `${brl2(d.fisico)} em fichas, fora do total` : brl2(d.fisico)}` : ''}${d.quantidade != null ? `, ${d.quantidade} vendas` : ''})`,
+  };
+}
+
+/** Fecha o periodo na CompactPay (POST /maquinas/{id}/fechamentos): as vendas ficam marcadas como fechadas, nada e apagado. */
+export async function fecharCompactPay(m: Maquina, inicio: string, fim: string) {
+  const r: any = await cp.fecharFechamentoCompactPay({ compactPayId: m.id, inicio, fim });
+  cache.delete('compactpay');
+  return { ok: !!r.concluido, jaExistia: !!r.jaExistia, fechamentoId: r.fechamentoId ?? null, totalPagamentos: r.totalPagamentos ?? null };
+}
+
 export const CREDITO_MAX = () => Number(process.env.CREDITO_REMOTO_MAX_REAIS || 60);
 
 /** Credito remoto em R$ (a plataforma converte em pulsos/jogadas). */
