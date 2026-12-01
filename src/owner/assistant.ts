@@ -26,6 +26,7 @@ import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarO
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
 import { acharMaquinas, desfazerFechamento, enviarCredito, fecharMaquina, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
 import { acharLoja, agarramais, agarramaisLigada, lojas } from '../integrations/agarramais.js';
+import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquinas, registrarMaquinas, registrarTotalLoja } from '../integrations/agarramaisFechamento.js';
 import { consultarCompactPay } from '../integrations/plataformas/compactPayService.js';
 import { ROTAS_SISTEMAS } from '../integrations/rotas-sistemas.js';
 import { compactar } from '../integrations/compactar.js';
@@ -555,6 +556,63 @@ Confirme antes em uma linha (máquina, número, período). Só chame com confirm
       description: 'Lista as lojas da AgarraMais.',
       inputSchema: z.object({}),
       execute: async () => ({ lojas: (await lojas()).map((l) => `${l.nome}${l.cidade ? ` (${l.cidade})` : ''}${l.ativo === false ? ' · inativa' : ''}`) }),
+    }),
+
+    // ------------------------------------------------------------ fechamento AgarraMais (atalho da tela Registrar Dinheiro)
+    agarramais_fechamento_maquinas: tool({
+      description: `Fechamento das MÁQUINAS na AgarraMais: o mesmo que a tela "Registrar Dinheiro" faz máquina por máquina (o sistema registra e já fecha na MachinePay/CompactPay).
+loja = nome da loja ou "todas". mes = AAAA-MM de referência (padrão: mês anterior, como a tela). Cartão/pix e taxa média vêm sozinhos; dinheiro é o valor que o dono acrescenta.
+1) Chame SEM confirmado: volta a lista com o valor de cada máquina. Mostre a lista e pergunte UMA vez só, numa mensagem: "Tem algum valor em dinheiro para acrescentar em alguma máquina? Posso fechar todas?".
+2) Com a resposta, chame com confirmado=true e dinheiro = [{maquina, valor}] do que ele disse (vazio se não tem). Não pergunte mais nada antes de fechar.`,
+      inputSchema: z.object({
+        loja: z.string().min(2),
+        mes: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+        dinheiro: z.array(z.object({ maquina: z.string().min(1), valor: z.number().min(0) })).optional(),
+        confirmado: z.boolean().default(false),
+      }),
+      execute: async ({ loja, mes, dinheiro, confirmado }) => {
+        const alvo = await acharLojas(loja);
+        if (!alvo.length) return { erro: `Não achei a loja "${loja}" na AgarraMais.`, lojas: (await acharLojas()).map((l) => l.nome) };
+        if (alvo.length > 1 && !/^(todas|tudo|todas as lojas)$/i.test(loja.trim())) return { erro: 'Mais de uma loja com esse nome: qual delas?', opcoes: alvo.map((l) => l.nome) };
+        const { periodo, linhas } = await previaMaquinas(alvo, mes);
+        if (!linhas.length) return { erro: 'Essa(s) loja(s) não têm máquinas que geram dinheiro cadastradas.' };
+        const { mapa, naoAchei } = dinheiroPorMaquina(linhas, dinheiro);
+        if (naoAchei.length) return { erro: `Não identifiquei a máquina: ${naoAchei.join(', ')}. Use o nome como está na lista.`, maquinas: linhas.map((l) => l.nome) };
+        const abertas = linhas.filter((l) => !l.jaFechada && !l.erro);
+        const totalCartao = abertas.reduce((s, l) => s + (l.cartaoPix ?? 0), 0);
+        if (!confirmado) {
+          return {
+            periodo: periodo.rotulo,
+            maquinas: linhas.map((l) => linhaTexto(l, mapa.get(l.maquinaId) ?? 0)),
+            total_cartao_pix: `R$ ${totalCartao.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} em ${abertas.length} máquina(s) para fechar`,
+            pergunta: 'Mostre a lista e pergunte uma vez só: tem algum valor em dinheiro para acrescentar em alguma máquina? Posso fechar todas?',
+          };
+        }
+        const r = await registrarMaquinas(linhas, periodo, mapa, `Fechamento pelo Maestro (${personaFor(here).name || 'dono'})`);
+        return {
+          periodo: periodo.rotulo, fechadas: r.feitas, de_fora: r.puladas,
+          proximo: alvo.length === 1
+            ? `Agora o fechamento da loja ${alvo[0].nome}: peça numa mensagem só o dinheiro, o cartão/pix, a taxa média e os gastos variáveis do mês (da loja não vem valor automático) e registre com agarramais_fechamento_loja.`
+            : 'Agora o fechamento de cada loja: peça os valores (dinheiro, cartão/pix, taxa média e gastos variáveis), loja por loja, e registre com agarramais_fechamento_loja.',
+        };
+      },
+    }),
+    agarramais_fechamento_loja: tool({
+      description: 'Fechamento da LOJA na AgarraMais (total da loja, a opção "Registrar total da loja" da tela Registrar Dinheiro). Da loja não vem valor automático: use os valores que o dono passou (dinheiro, cartão/pix, taxa média em %, gastos variáveis com nome e valor). mes = AAAA-MM (padrão: mês anterior). Faltando valor, pergunte numa mensagem só antes de chamar.',
+      inputSchema: z.object({
+        loja: z.string().min(2),
+        mes: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+        dinheiro: z.number().min(0),
+        cartao_pix: z.number().min(0),
+        taxa_media: z.number().min(0).max(100).optional(),
+        gastos_variaveis: z.array(z.object({ nome: z.string().min(1), valor: z.number().min(0), observacao: z.string().optional() })).optional(),
+      }),
+      execute: async ({ loja, mes, dinheiro, cartao_pix, taxa_media, gastos_variaveis }) => {
+        const alvo = await acharLojas(loja);
+        if (alvo.length !== 1) return alvo.length ? { erro: 'Mais de uma loja com esse nome: qual delas?', opcoes: alvo.map((l) => l.nome) } : { erro: `Não achei a loja "${loja}".` };
+        const r = await registrarTotalLoja({ loja: alvo[0], periodo: periodoDoMes(mes), dinheiro, cartaoPix: cartao_pix, taxaMedia: taxa_media, gastos: gastos_variaveis, observacao: `Fechamento pelo Maestro (${personaFor(here).name || 'dono'})` });
+        return 'erro' in r ? r : { ok: done(`fechamento da loja registrado: ${r.resumo}`) };
+      },
     }),
 
     // ------------------------------------------------------------ consulta livre nos sistemas (chave de API)
