@@ -31,6 +31,8 @@ import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquina
 import { consultarCompactPay } from '../integrations/plataformas/compactPayService.js';
 import { ROTAS_SISTEMAS } from '../integrations/rotas-sistemas.js';
 import { compactar } from '../integrations/compactar.js';
+import { financasDono } from '../integrations/financas.js';
+import { financasTools } from './financas.js';
 import { addItem, fmtWhen, itemLine, listItems, parseLocal, remindersText, removeItem, resolveInstance, updateItem } from './agenda.js';
 
 /**
@@ -907,6 +909,8 @@ ia: de quem é a agenda (nome da pessoa ou do número). Sem dizer, é a agenda d
       inputSchema: z.object({ id: z.number().int() }),
       execute: async ({ id }) => { await removeItem(id); return { ok: done(`item #${id} apagado`) }; },
     }),
+    // finanças pessoais (Meu Cantinho): só o Gabriel, nunca o Leo nem os agentes de clientes
+    ...(here === financasDono() ? financasTools(done) : {}),
   };
 }
 
@@ -923,6 +927,7 @@ const WORKING: Record<string, string> = {
   maquina_fechamento: 'fazendo o fechamento', enviar_mensagem: 'mandando a mensagem', girakids_vendas: 'puxando as vendas da Girakids',
   girakids_orcamento: 'montando o orçamento', girakids_buscar_cliente: 'procurando o cliente na Girakids', girakids_frete: 'cotando o frete',
   agarramais_faturamento: 'puxando o faturamento da AgarraMais', sistemas_consultar: 'consultando o sistema', sistemas_executar: 'alterando no sistema',
+  financas_resumo: 'puxando suas finanças', financas_lancar: 'lançando nas finanças', financas_executar: 'alterando nas finanças',
   ler_conversa: 'lendo a conversa', contato_buscar: 'procurando o contato', gk_cobrancas_mes: 'puxando as cobranças',
 };
 
