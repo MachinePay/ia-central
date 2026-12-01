@@ -611,9 +611,7 @@ loja = nome da loja ou "todas". mes = AAAA-MM de referência (padrão: mês ante
         const r = await registrarMaquinas(linhas, periodo, mapa, `Fechamento pelo Maestro (${personaFor(here).name || 'dono'})`);
         return {
           periodo: periodo.rotulo, fechadas: r.feitas, de_fora: r.puladas,
-          proximo: alvo.length === 1
-            ? `Agora o fechamento da loja ${alvo[0].nome}: peça numa mensagem só o dinheiro, o cartão/pix, a taxa média e os gastos variáveis do mês (da loja não vem valor automático) e registre com agarramais_fechamento_loja.`
-            : 'Agora o fechamento de cada loja: peça os valores (dinheiro, cartão/pix, taxa média e gastos variáveis), loja por loja, e registre com agarramais_fechamento_loja.',
+          proximo: 'Confirme o que fechou e o que ficou de fora e pare aí. Não peça nem comente o fechamento da loja: ele só acontece quando o dono pedir.',
         };
       },
     }),
