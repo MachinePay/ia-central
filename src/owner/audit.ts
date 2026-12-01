@@ -24,7 +24,10 @@ const Achado = z.object({
 const SISTEMA = `Você revisa conversas de WhatsApp em que uma IA atendeu clientes no lugar da equipe (vendas da Girakids e suporte da AgarraMais).
 Aponte SÓ erros reais da IA (mensagens [IA]), com o trecho: quantidade ou produto diferente do que o cliente pediu, pergunta que o cliente já tinha respondido,
 dizer que fez algo (cancelou, liberou, enviou) sem ter feito, valor ou prazo errado, mesma informação repetida em seguida, cliente sem resposta, tom de robô,
-link ou informação inventada. Não aponte estilo pessoal nem coisas da [EQUIPE]. Se a conversa estiver boa, devolva problemas vazio.`;
+link ou informação inventada. Não aponte estilo pessoal nem coisas da [EQUIPE]. Se a conversa estiver boa, devolva problemas vazio.
+Só aponte o que tiver CERTEZA pelo texto. Na dúvida, não aponte.
+Como funcionam os preços da Girakids (isto está CERTO, não é erro): o site mostra o preço por unidade (ex.: R$ 0,61) e o pacote tem várias unidades (ex.: 100),
+então o pacote sai R$ 61,00. Frete, PDF, PIX e link de pagamento mandados pelo sistema aparecem como mensagens da [IA] e são reais.`;
 
 export async function auditarConversas(send = true): Promise<{ conversas: number; problemas: number; texto: string }> {
   await q(`CREATE TABLE IF NOT EXISTS app.ai_audits (
@@ -47,6 +50,8 @@ export async function auditarConversas(send = true): Promise<{ conversas: number
       const r = await withFallback('small', ({ model }) => generateObject({ model, schema: Achado, system: SISTEMA, prompt: conversa, maxRetries: 1, providerOptions: { openai: { reasoningEffort: 'low' } } }));
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       for (const p of r.object.problemas) {
+        // erro de valor nao vira regra sozinho (o revisor pode ter entendido errado): fica so no resumo para conferir
+        if (p.tipo === 'valor_ou_prazo_errado') p.regra = '';
         await q(`INSERT INTO app.ai_audits (thread_id, instance, dia, tipo, gravidade, o_que, regra) VALUES ($1,$2,$3,$4,$5,$6,$7)`, [t.id, t.instance, dia, p.tipo, p.gravidade, p.o_que, p.regra]);
         achados.push({ contato: t.contato, instance: t.instance, ...p });
       }

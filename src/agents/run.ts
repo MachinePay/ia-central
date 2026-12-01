@@ -43,7 +43,7 @@ async function auditRules(instance: string): Promise<string> {
   const hit = regrasCache.get(instance);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.text;
   const rows = await q<{ regra: string }>(
-    `SELECT regra FROM app.ai_audits WHERE instance = $1 AND gravidade IN ('alta', 'media') AND regra IS NOT NULL AND dia > current_date - 14
+    `SELECT regra FROM app.ai_audits WHERE instance = $1 AND gravidade IN ('alta', 'media') AND coalesce(regra, '') <> '' AND tipo <> 'valor_ou_prazo_errado' AND dia > current_date - 14
       GROUP BY regra ORDER BY max(created_at) DESC LIMIT 8`, [instance],
   ).catch(() => [] as Array<{ regra: string }>);
   const text = rows.length ? rows.map((r) => `- ${r.regra}`).join(String.fromCharCode(10)) : '(nenhum)';
