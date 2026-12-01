@@ -11,7 +11,7 @@ import { clip } from '../lib/util.js';
 import type { Company } from '../memory/context.js';
 import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
-import { buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
+import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { conferirMaquina, maquinasDoLocal } from '../integrations/suporte.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
@@ -159,6 +159,11 @@ function catalogTool(ctx: ToolCtx) {
   });
 }
 
+type Carrinho = {
+  itens: Array<{ produto: string; sku: string; pacotes: number; unidades: number; preco_pacote: number; total: number }>;
+  entrega?: string; pagamento?: string; parcelas?: number; cep?: string; subtotal: number; atualizado: string;
+};
+
 function joaoTools(ctx: ToolCtx): ToolSet {
   const facts = () => ((ctx.thread.facts ?? {}) as Record<string, any>);
   const setFact = async (k: string, v: unknown) => {
@@ -295,6 +300,39 @@ Dá para trocar a senha no site depois.`;
         return { contas: contas.slice(0, 8).map(contaLinha), pergunte: contas.length === 1 ? `Pergunte: "seu cadastro é ${contas[0].nome} (${loginDe(contas[0])})?"` : 'Pergunte qual é o cadastro dele, mostrando o nome e o login de cada um.' };
       }),
     }),
+    carrinho_atualizar: tool({
+      description: `Carrinho do cliente nesta conversa (Girakids). Chame SEMPRE que o cliente disser ou mudar produto, quantidade, entrega ou pagamento, mandando a lista COMPLETA de como ficou (não só o que mudou).
+Depois use o carrinho que volta (e o que aparece em fatos.carrinho) para falar de quantidades, subtotal e total: nunca refaça a conta de cabeça.`,
+      inputSchema: z.object({
+        itens: z.array(z.object({ produto: z.string().min(1).describe('nome ou SKU do catálogo'), pacotes: z.number().int().min(1) })).min(1),
+        entrega: z.enum(['RETIRAR_LOCAL', 'TRANSPORTADORA', 'PAC', 'SEDEX']).optional(),
+        pagamento: z.enum(['PIX_ONLINE', 'DEBITO_ONLINE', 'CREDITO_ONLINE']).optional(),
+        parcelas: z.number().int().min(1).max(12).optional(),
+        cep: z.string().optional(),
+      }),
+      execute: wrap(ctx, 'carrinho_atualizar', async ({ itens, entrega, pagamento, parcelas, cep }) => {
+        const antes = (facts().carrinho as Carrinho | undefined);
+        const linhas: Carrinho['itens'] = [];
+        for (const it of itens) {
+          const p = await acharProduto(it.produto);
+          if (!p) return { erro: `Não achei "${it.produto}" no catálogo. Confira com catalogo_girakids.` };
+          if ('varios' in p) return { erro: `"${it.produto}" bate com vários produtos; escolha um (use o SKU):`, opcoes: p.varios };
+          const pacote = p.precoVenda * (p.unidadesPacote || 1);
+          linhas.push({ produto: p.nome, sku: p.sku, pacotes: it.pacotes, unidades: it.pacotes * (p.unidadesPacote || 1), preco_pacote: Math.round(pacote * 100) / 100, total: Math.round(pacote * it.pacotes * 100) / 100 });
+        }
+        const car: Carrinho = {
+          itens: linhas, entrega: entrega ?? antes?.entrega, pagamento: pagamento ?? antes?.pagamento, parcelas: parcelas ?? antes?.parcelas,
+          cep: cep ?? antes?.cep, subtotal: Math.round(linhas.reduce((t, l) => t + l.total, 0) * 100) / 100, atualizado: new Date().toISOString(),
+        };
+        await setFact('carrinho', car);
+        return {
+          ok: true,
+          carrinho: car.itens.map((l) => `${l.pacotes} pct ${l.produto} (${l.unidades} un) = ${brl(l.total)}`),
+          subtotal: brl(car.subtotal), entrega: car.entrega ?? 'a definir', pagamento: car.pagamento ?? 'a definir',
+          proximo: 'Fale das quantidades e valores exatamente como estão aqui. Frete: girakids_frete com o CEP. Orçamento: girakids_orcamento (sem itens usa este carrinho).',
+        };
+      }),
+    }),
     girakids_frete: tool({
       description: 'Calcula o frete da Girakids AGORA (PAC, SEDEX, Braspress, retirada grátis na loja) para o CEP e os itens (produto = SKU ou nome do catálogo, pacotes = quantidade de pacotes). Use assim que tiver o CEP; não peça rua e número para cotar.',
       inputSchema: z.object({ cep: z.string().min(8), itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).min(1) }),
@@ -328,7 +366,7 @@ entrega: RETIRAR_LOCAL, TRANSPORTADORA, PAC ou SEDEX.
 pagamento (obrigatório; só por link, nada de boleto, transferência ou "a combinar"): PIX_ONLINE (PIX), DEBITO_ONLINE (cartão de débito) ou CREDITO_ONLINE (cartão de crédito, com parcelas de 1 a 12). A taxa do cartão entra no total do orçamento.
 Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, no débito e no crédito de 1x a 12x). Depois mande ao cliente o resumo e pergunte se aprova. Só gere o pedido com girakids_aprovar_orcamento depois de um "sim/pode fechar/aprovado" claro.`,
       inputSchema: z.object({
-        itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).min(1),
+        itens: z.array(z.object({ produto: z.string().min(1), pacotes: z.number().int().min(1) })).optional().describe('sem itens usa o carrinho desta conversa'),
         cliente: z.object({ nome: z.string().min(2), telefone: z.string().optional(), documento: z.string().optional(), email: z.string().optional(), cep: z.string().optional(), rua: z.string().optional(), numero: z.string().optional(), complemento: z.string().optional(), bairro: z.string().optional(), cidade: z.string().optional(), estado: z.string().optional() }),
         entrega: z.enum(['RETIRAR_LOCAL', 'TRANSPORTADORA', 'PAC', 'SEDEX']).optional(),
         pagamento: z.enum(['PIX_ONLINE', 'DEBITO_ONLINE', 'CREDITO_ONLINE']),
@@ -336,6 +374,10 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         observacoes: z.string().max(500).optional(),
       }),
       execute: wrap(ctx, 'girakids_orcamento', async ({ itens, cliente, entrega, pagamento, parcelas, observacoes }) => {
+        // o carrinho salvo e a fonte certa (a IA errava as quantidades refazendo o pedido de cabeca)
+        const car = (facts().carrinho as Carrinho | undefined);
+        if (!itens?.length) itens = car?.itens.map((i) => ({ produto: i.sku || i.produto, pacotes: i.pacotes })) ?? [];
+        if (!itens.length) return { erro: 'Carrinho vazio: use carrinho_atualizar com o que o cliente quer.' };
         const conta = (ctx.contact.logins as any)?.girakids;
         if (!conta) return { erro: 'Antes do orçamento identifique o login do cliente: use login_cliente (sistema girakids, acao ver).' };
         if (!(await loginOk())) return { erro: `Antes do orçamento confirme o cadastro: pergunte "seu login é ${loginDe(conta)}?" e chame login_cliente acao confirmar.` };
@@ -380,7 +422,8 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== confirmadoGk()) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
         const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined, threadId: ctx.thread.id, pix });
         // guarda os pedidos feitos nesta conversa: so esses a IA pode cancelar
-        await setFact('pedidos_girakids', [...((facts().pedidos_girakids as any[]) ?? []), { id: r.pedido.id, numero: r.pedido.numero }].slice(-5));
+        await setFact('pedidos_girakids', [...((facts().pedidos_girakids as any[]) ?? []), { id: r.pedido.id, numero: r.pedido.numero, em: new Date().toISOString(), pago: false, lembrado: false }].slice(-5));
+        await setFact('carrinho', null);
         await setFact('orcamento_girakids', null);
         // login continua confirmado (12 h) para o proximo pedido desta conversa: nao pergunta de novo
         const pg = r.pagamento ?? '';

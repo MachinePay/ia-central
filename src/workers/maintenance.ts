@@ -9,6 +9,9 @@ import { ingestQueue, maintenanceQueue, outboundQueue, respondQueue, summarizeQu
 import { backfillEmbeddings } from '../memory/kb.js';
 import { learnFromTeam } from '../memory/learn.js';
 import { aprenderRespostasProntas } from '../memory/quick-replies.js';
+import { acompanharOrcamentos, acompanharPedidos } from './followups.js';
+import { vigiarMaquinas } from './machine-watch.js';
+import { auditarConversas } from '../owner/audit.js';
 import { buildPersonaProfile, refreshContactTreatments } from '../memory/persona.js';
 import { instanceRoles } from '../lib/env.js';
 import { sendDailyBrief } from '../owner/brief.js';
@@ -30,6 +33,9 @@ export async function scheduleMaintenance() {
   await every('lgpd-retention', '30 3 * * *');
   await every('learn', '*/30 * * * *');
   await every('quick-replies', '45 */6 * * *');        // respostas prontas: aprende de novo as versoes da equipe
+  await every('followups', '*/5 * * * *');             // pedido pago -> avisa o cliente; lembrete de pagamento; orcamento parado
+  await every('machine-watch', '2-59/5 * * * *');      // maquinas da AgarraMais offline -> avisa (e a Clara ja sabe)
+  await every('ai-audit', '0 9 * * *');                // revisao diaria das conversas da IA, no "Voce" do Gabriel e do Leo
   await every('personas', '0 4 * * *');                // jeito geral de cada numero, toda madrugada
   await every('treatments', '20 * * * *');             // jeito com cada contato, de hora em hora
   await every('daily-brief', '0 8 * * *');             // resumo da manha de cada IA, no "Você" de cada numero
@@ -52,6 +58,9 @@ export async function maintenanceWorker(job: Job) {
     case 'lgpd-retention': return retention();
     case 'learn': { await learnFromTeam(); return; }
     case 'quick-replies': { await aprenderRespostasProntas(); return; }
+    case 'followups': { await acompanharPedidos(); await acompanharOrcamentos(); return; }
+    case 'machine-watch': { await vigiarMaquinas(); return; }
+    case 'ai-audit': { await auditarConversas(); return; }
     case 'daily-brief': { await sendDailyBrief('manha'); return; }
     case 'night-brief': { await sendDailyBrief('noite'); return; }
     case 'agenda-reminders': { await sendDueReminders(); return; }

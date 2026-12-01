@@ -61,7 +61,7 @@ function derivado(n: number, evNums: Set<number>): boolean {
 }
 
 /** Valores/prazos que nao aparecem em nenhuma saida de tool nem nos fatos registrados. */
-function unsupportedFigures(text: string, evidence: string): string[] {
+export function unsupportedFigures(text: string, evidence: string): string[] {
   const ev = norm(evidence);
   const evNums = new Set((evidence.match(/\d[\d.,]*/g) ?? []).map(toNumber).filter((n): n is number => n !== undefined));
   // so valor em dinheiro entra na conta (R$ 61,00, 22.05): CEP, quantidade e "100 unidades" nao

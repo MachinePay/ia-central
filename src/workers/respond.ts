@@ -27,12 +27,12 @@ const MAX_EMPTY_RETRIES = 2;
 const emptyKey = (threadId: string, lastSeen: unknown) => `empty-retry:${threadId}:${String(lastSeen ?? '')}`;
 
 type RunLog = {
-  agent: Agent; model: string; route: unknown; toolCalls: unknown[]; inTok: number; outTok: number;
+  agent: Agent; model: string; route: unknown; toolCalls: unknown[]; inTok: number; outTok: number; cachedTok?: number;
   latency: number; outcome: string; reply?: string; error?: string;
 };
 
 async function saveRun(threadId: string, r: RunLog) {
-  const cost = costUsd(r.model, r.inTok, r.outTok);
+  const cost = costUsd(r.model, r.inTok, r.outTok, r.cachedTok ?? 0);
   if (r.inTok || r.outTok) await addCost(cost);
   await q(
     `INSERT INTO agent_runs (thread_id, agent, model, route, tool_calls, input_tokens, output_tokens, cost_usd, latency_ms, outcome, reply, error)
@@ -256,7 +256,7 @@ async function runWithHandoff(first: Specialist, thread: Thread, pack: Awaited<R
 
 function runLog(agent: Agent, r: AgentResult | undefined, route: unknown, started: number, outcome: string, reply?: string, error?: string): RunLog {
   return {
-    agent, model: r?.modelSpec ?? '-', route, toolCalls: r?.ctx.log ?? [], inTok: r?.inputTokens ?? 0, outTok: r?.outputTokens ?? 0,
+    agent, model: r?.modelSpec ?? '-', route, toolCalls: r?.ctx.log ?? [], inTok: r?.inputTokens ?? 0, outTok: r?.outputTokens ?? 0, cachedTok: r?.cachedTokens ?? 0,
     latency: Date.now() - started, outcome, reply, error,
   };
 }

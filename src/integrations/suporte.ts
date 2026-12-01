@@ -1,12 +1,21 @@
 import * as cp from './plataformas/compactPayService.js';
 import * as mc from './plataformas/machineCoinService.js';
 import * as mp from './plataformas/machinePayService.js';
-import { acharMaquinas, enviarCredito, listarMaquinas, plataformasLigadas, statusMaquina, type Maquina, type Plataforma } from './maquinas.js';
+import { enviarCredito, listarMaquinasDoCliente, statusMaquina, type Maquina, type Plataforma } from './maquinas.js';
 
 /**
  * Suporte da AgarraMais: acha a maquina que o cliente usou e confere NO SISTEMA (MachinePay, Machine Coin ou CompactPay)
  * se o pagamento entrou e se a jogada foi liberada. So olha as maquinas da AgarraMais (as outras sao de outros operadores).
  */
+import { redis } from '../lib/redis.js';
+
+/** hash plataforma:id -> ms em que a vigia viu a maquina offline pela 1a vez (src/workers/machine-watch.ts) */
+export const OFFLINE_KEY = 'maq-offline-desde';
+export async function offlineDesde(id: string): Promise<number | undefined> {
+  const v = await redis.hget(OFFLINE_KEY, id).catch(() => null);
+  return v ? Number(v) : undefined;
+}
+
 const CLIENTE = () => new RegExp(process.env.SUPORTE_CLIENTE || 'agarra', 'i');
 const norm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
@@ -25,8 +34,8 @@ function chavesDoLocal(local: string): string[] {
   return k;
 }
 
-export async function maquinasAgarraMais(): Promise<Maquina[]> {
-  const all = (await Promise.all(plataformasLigadas().map((p) => listarMaquinas(p).catch(() => [] as Maquina[])))).flat();
+export async function maquinasAgarraMais(fresh = false): Promise<Maquina[]> {
+  const all = await listarMaquinasDoCliente(CLIENTE(), fresh);
   return all.filter((m) => CLIENTE().test(m.cliente ?? '') && !/teste|machinepaynew|confrapag/i.test(m.nome));
 }
 
@@ -38,15 +47,17 @@ export async function maquinasDoLocal(local: string) {
   const doLocal = chaves.length ? todas.filter((m) => chaves.some((c) => norm(m.nome).includes(c) || (c === 'tatuape' && /shop\.? tatuape/.test(norm(m.nome))))) : todas;
   return {
     outraCentral: false,
-    maquinas: (doLocal.length ? doLocal : todas).map((m) => ({ maquina_id: `${m.plataforma}:${m.id}`, nome: m.nome, online: m.online, ultima_venda: m.ultimaVenda ?? undefined })),
+    maquinas: await Promise.all((doLocal.length ? doLocal : todas).map(async (m) => {
+      const desde = m.online ? undefined : await offlineDesde(`${m.plataforma}:${m.id}`);
+      return { maquina_id: `${m.plataforma}:${m.id}`, nome: m.nome, online: m.online, offline_desde: desde ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' }).format(new Date(desde)) : undefined, ultima_venda: m.ultimaVenda ?? undefined };
+    })),
     obs: doLocal.length ? undefined : 'Não achei máquinas com esse local no nome: esta é a lista de todas. Pergunte o local de novo se não bater.',
   };
 }
 
 export async function maquinaPorId(maquinaId: string): Promise<Maquina | undefined> {
   const [p, id] = maquinaId.includes(':') ? maquinaId.split(':') as [Plataforma, string] : [undefined, maquinaId];
-  const ms = await acharMaquinas(id, p);
-  return ms.find((m) => m.id === id && CLIENTE().test(m.cliente ?? ''));
+  return (await maquinasAgarraMais()).find((m) => m.id === id && (!p || m.plataforma === p));
 }
 
 const hojeBr = (offset = 0) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date(Date.now() + offset * 86400_000));

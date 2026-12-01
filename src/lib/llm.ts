@@ -64,10 +64,12 @@ const PRICES: Record<string, [number, number]> = {
   'claude-opus-5-5': [5, 25],
 };
 
-export function costUsd(spec: string, inputTokens = 0, outputTokens = 0): number {
+/** cachedTokens: parte da entrada que veio do cache da OpenAI (cobrada a 10% do preco). */
+export function costUsd(spec: string, inputTokens = 0, outputTokens = 0, cachedTokens = 0): number {
   const id = spec.split(':').slice(1).join(':');
   const [i, o] = PRICES[id] ?? [3, 15];
-  return (inputTokens * i + outputTokens * o) / 1_000_000;
+  const cached = Math.min(cachedTokens || 0, inputTokens);
+  return ((inputTokens - cached) * i + cached * i * 0.1 + outputTokens * o) / 1_000_000;
 }
 
 /** Soma o custo do dia; retorna o total. */

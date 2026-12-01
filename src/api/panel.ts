@@ -689,6 +689,48 @@ export async function panelRoutes(app: FastifyInstance) {
     });
 
     // ---------------------------------------------------------------- o que o Maestro fez (pedidos dos donos)
+    // ---------------------------------------------------------------- respostas prontas e revisao da IA
+    api.get('/api/quick-replies', async (req) => {
+      const hidden = await hiddenInstances(req);
+      const items = await q(
+        `SELECT id, instance, intent, periodo, perfil, text, source, vezes_equipe, usos, last_used_at, active, updated_at
+           FROM app.quick_replies WHERE NOT (instance = ANY($1::text[])) ORDER BY instance, intent, periodo, active DESC, vezes_equipe DESC`, [hidden],
+      );
+      const audits = await q(
+        `SELECT a.id, a.instance, a.dia, a.tipo, a.gravidade, a.o_que, a.regra, a.thread_id, coalesce(c.name, c.phone) contato
+           FROM app.ai_audits a LEFT JOIN app.threads t ON t.id = a.thread_id LEFT JOIN app.contacts c ON c.id = t.contact_id
+          WHERE a.dia > current_date - 7 AND NOT (a.instance = ANY($1::text[])) ORDER BY a.dia DESC, a.created_at DESC LIMIT 100`, [hidden],
+      ).catch(() => []);
+      return { items, audits, instances: [...instanceRoles().keys()].filter((n) => !hidden.includes(n)) };
+    });
+    api.post('/api/quick-replies', async (req, reply) => {
+      const b = z.object({
+        instance: z.string().min(1), intent: z.enum(['saudacao_simples', 'saudacao_pergunta', 'catalogo']),
+        periodo: z.enum(['manha', 'tarde', 'noite', 'qualquer']).default('qualquer'), perfil: z.enum(['novo', 'recorrente', 'todos']).default('todos'),
+        text: z.string().min(1).max(2000),
+      }).safeParse(req.body);
+      if (!b.success) return bad(reply, 'Resposta inválida.');
+      if ((await hiddenInstances(req)).includes(b.data.instance) || !instanceRoles().has(b.data.instance)) return bad(reply, 'Número não encontrado.', 404);
+      const r = await one(
+        `INSERT INTO app.quick_replies (instance, intent, periodo, perfil, text, source, vezes_equipe) VALUES ($1,$2,$3,$4,$5,'manual',5)
+         ON CONFLICT (instance, intent, periodo, perfil, text) DO UPDATE SET active = true, source = 'manual', updated_at = now() RETURNING id`,
+        [b.data.instance, b.data.intent, b.data.periodo, b.data.perfil, b.data.text.trim()],
+      );
+      return { ok: true, id: (r as any)?.id };
+    });
+    api.patch<{ Params: { id: string } }>('/api/quick-replies/:id', async (req, reply) => {
+      const b = z.object({ text: z.string().min(1).max(2000).optional(), active: z.boolean().optional() }).safeParse(req.body);
+      if (!b.success) return bad(reply, 'Alteração inválida.');
+      const hidden = await hiddenInstances(req);
+      const r = await one(
+        `UPDATE app.quick_replies SET text = coalesce($2, text), active = coalesce($3, active), source = CASE WHEN $2::text IS NULL THEN source ELSE 'manual' END, updated_at = now()
+          WHERE id = $1 AND NOT (instance = ANY($4::text[])) RETURNING id`,
+        [req.params.id, b.data.text?.trim() ?? null, b.data.active ?? null, hidden],
+      ).catch(() => undefined);
+      if (!r) return bad(reply, 'Não encontrada (ou já existe uma igual).', 404);
+      return { ok: true };
+    });
+
     api.get('/api/maestro/runs', async (req) => {
       const f = req.query as Record<string, string | undefined>;
       const day = /^\d{4}-\d{2}-\d{2}$/.test(f.day ?? '') ? f.day! : new Intl.DateTimeFormat('sv-SE', { timeZone: env.TIMEZONE }).format(new Date());

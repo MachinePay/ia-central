@@ -68,7 +68,7 @@ function comVendaDeHoje(html: string, rows: any[]): any[] {
 }
 
 /** Entra uma vez e le as maquinas de todos os clientes (5 por vez). Sem clientes, le as maquinas da propria conta. */
-async function lerPainelCompleto(p: Plataforma): Promise<any[]> {
+async function lerPainelCompleto(p: Plataforma, soCliente?: RegExp): Promise<any[]> {
   const svc: any = p === 'machinepay' ? mp : mc;
   const { cookies } = await svc.loginMachinePay();
   const base = painelBase(p);
@@ -77,7 +77,9 @@ async function lerPainelCompleto(p: Plataforma): Promise<any[]> {
     if (!r.ok) throw new Error(`painel respondeu ${r.status} em ${path.split('?')[0]}`);
     return r.text();
   };
-  const clientes = parsearClientes(await get('usuarios.php').catch(() => ''));
+  const todos = parsearClientes(await get('usuarios.php').catch(() => ''));
+  const clientes = soCliente ? todos.filter((c) => soCliente.test(c.nome)) : todos;
+  if (soCliente && !clientes.length) return [];
   if (!clientes.length) return (parsearPainelMaquinas(await get('maquinas.php?acao=maquinas')) ?? []) as any[];
   const all: any[] = [];
   for (let i = 0; i < clientes.length; i += 5) {
@@ -112,6 +114,27 @@ export async function listarMaquinas(p: Plataforma, fresh = false): Promise<Maqu
   }
   cache.set(p, { at: Date.now(), list });
   return list;
+}
+
+/** So as maquinas de um cliente (ex.: AgarraMais): le so as paginas dele no painel, bem mais leve que listar tudo. */
+const cacheCliente = new Map<string, { at: number; list: Maquina[] }>();
+export async function listarMaquinasDoCliente(cliente: RegExp, fresh = false): Promise<Maquina[]> {
+  const k = cliente.source;
+  const hit = cacheCliente.get(k);
+  if (!fresh && hit && Date.now() - hit.at < 2 * 60_000) return hit.list;
+  const out: Maquina[] = [];
+  for (const p of plataformasLigadas()) {
+    if (p === 'compactpay') { out.push(...(await listarMaquinas(p, fresh).catch(() => [] as Maquina[])).filter((m) => cliente.test(m.cliente ?? ''))); continue; }
+    const rows = await lerPainelCompleto(p, cliente).catch(() => [] as any[]);
+    out.push(...rows.map((m) => ({
+      plataforma: p, id: String(m.posId ?? m.idPainel ?? ''), nome: m.nomePonto || `Caixa ${m.posId}`, cliente: m.clienteNome ?? m.cliente ?? null,
+      online: !!m.online, vendasHoje: m.vendasHojeValor != null ? Number(m.vendasHojeValor) : null,
+      ultimaVenda: m.ultimaVendaHoje?.hora ? `hoje ${m.ultimaVendaHoje.hora}` : m.ultimaVendaAntiga ? `${m.ultimaVendaAntiga}` : null,
+      usr: m.clienteUsr ?? (m.usrId ? String(m.usrId) : undefined),
+    } as Maquina)));
+  }
+  cacheCliente.set(k, { at: Date.now(), list: out });
+  return out;
 }
 
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();

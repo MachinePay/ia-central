@@ -15,7 +15,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "tsx src/scripts/migrar.ts",
     "migrar:legado": "tsx src/scripts/migrar-legado.ts",
-    "whatsapp:religar": "tsx src/scripts/religar-whatsapp.ts"
+    "whatsapp:religar": "tsx src/scripts/religar-whatsapp.ts",
+    "test": "tsx --env-file-if-exists=.env --test --test-force-exit tests/*.test.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.107",

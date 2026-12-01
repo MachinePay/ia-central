@@ -1,4 +1,5 @@
 import { generateText, stepCountIs } from 'ai';
+import { q } from '../lib/db.js';
 import type { Specialist } from '../domain/types.js';
 import { env, numberOf, personaFor, setting } from '../lib/env.js';
 import { withFallback } from '../lib/llm.js';
@@ -17,6 +18,7 @@ export type AgentResult = {
   modelSpec: string;
   inputTokens: number;
   outputTokens: number;
+  cachedTokens: number;
   ctx: ToolCtx;
 };
 
@@ -35,6 +37,20 @@ const WHATSAPP_RULES = `- Escreva como no WhatsApp: de 1 a 4 mensagens curtas, s
 const EMAIL_RULES = `- E-mail curto e direto, parágrafos de 1 a 3 frases, cumprimento simples no começo e seu nome no final (só o nome).
 - Sem textão, sem "venho por meio desta", sem listas longas.`;
 
+/** Regras tiradas da revisao diaria (erros medios e graves dos ultimos 14 dias neste numero), com cache de 10 min. */
+const regrasCache = new Map<string, { at: number; text: string }>();
+async function auditRules(instance: string): Promise<string> {
+  const hit = regrasCache.get(instance);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.text;
+  const rows = await q<{ regra: string }>(
+    `SELECT regra FROM app.ai_audits WHERE instance = $1 AND gravidade IN ('alta', 'media') AND regra IS NOT NULL AND dia > current_date - 14
+      GROUP BY regra ORDER BY max(created_at) DESC LIMIT 8`, [instance],
+  ).catch(() => [] as Array<{ regra: string }>);
+  const text = rows.length ? rows.map((r) => `- ${r.regra}`).join(String.fromCharCode(10)) : '(nenhum)';
+  regrasCache.set(instance, { at: Date.now(), text });
+  return text;
+}
+
 export async function systemPrompt(agent: Specialist, pack: ContextPack, internalNote: string): Promise<{ text: string; evidence: string[] }> {
   const company = pack.companies.find((c) => c.slug === pack.thread.company_slug);
   const persona = personaFor(pack.thread.instance);
@@ -42,7 +58,7 @@ export async function systemPrompt(agent: Specialist, pack: ContextPack, interna
     styleFor(numberOf(pack.thread.instance), pack.thread.company_slug).catch(() => ''),
     knowledgeFor(pack.blockText, pack.thread.company_slug, numberOf(pack.thread.instance)).catch(() => ({ text: '', evidence: [] })),
   ]);
-  const common = fill(loadPrompt('comum'), {
+  const vars = {
     PERSONA_NAME: persona.name,
     PERSONA_ABOUT: persona.about || 'atendimento',
     CHANNEL_NAME: pack.thread.channel === 'GMAIL' ? 'e-mail' : 'WhatsApp',
@@ -59,16 +75,21 @@ export async function systemPrompt(agent: Specialist, pack: ContextPack, interna
 ${pack.thread.summary}` : '(conversa nova)',
     OTHER_CHANNEL: pack.otherChannel ?? '(nenhum)',
     INTERNAL_NOTE: internalNote || '(nenhuma)',
-  });
+    AUDIT_RULES: await auditRules(numberOf(pack.thread.instance)),
+  };
+  // ordem pensada para o cache da OpenAI: o que e fixo (regras, jeito, instrucao do agente) vem primeiro e sai
+  // muito mais barato nas proximas mensagens; o que muda a cada mensagem (hora, conhecimento, contato) vai no fim
+  const common = fill(loadPrompt('comum'), vars);
+  const contexto = fill(loadPrompt('contexto'), vars);
   // contato pessoal (amigo, familia, namorada): conversa, nao atendimento; ancora nas mensagens reais para essa pessoa
   if (isPersonalChat(pack.contact.role, pack.thread.facts)) {
     const own = await ownMessagesTo(pack.thread.id).catch(() => [] as string[]);
     const personal = fill(loadPrompt('pessoal'), {
       OWN_MESSAGES: own.length ? own.map((l) => `- ${l.slice(0, 200)}`).join('\n') : '(ainda nenhuma: escreva curto e simples)',
     });
-    return { text: `${common}\n${personal}`, evidence: knowledge.evidence };
+    return { text: `${common}\n${personal}\n\n${contexto}`, evidence: knowledge.evidence };
   }
-  return { text: `${common}\n${loadPrompt(PROMPT_FILE[agent])}`, evidence: knowledge.evidence };
+  return { text: `${common}\n${loadPrompt(PROMPT_FILE[agent])}\n\n${contexto}`, evidence: knowledge.evidence };
 }
 
 export async function runAgent(agent: Specialist, pack: ContextPack, o: { internalNote: string; previous: string; introduce: boolean }): Promise<AgentResult> {
@@ -93,7 +114,7 @@ export async function runAgent(agent: Specialist, pack: ContextPack, o: { intern
       abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
       maxRetries: 1,
       // atendimento precisa de resposta rapida: raciocinio curto nos modelos que suportam
-      providerOptions: { openai: { reasoningEffort: env.LLM_REASONING_EFFORT } },
+      providerOptions: { openai: { reasoningEffort: env.LLM_REASONING_EFFORT, promptCacheKey: `agente:${numberOf(pack.thread.instance)}:${agent}` } },
     }),
     () => ctx.log.length === 0,
   );
@@ -102,6 +123,7 @@ export async function runAgent(agent: Specialist, pack: ContextPack, o: { intern
     modelSpec: r.modelSpec,
     inputTokens: r.totalUsage?.inputTokens ?? r.usage.inputTokens ?? 0,
     outputTokens: r.totalUsage?.outputTokens ?? r.usage.outputTokens ?? 0,
+    cachedTokens: r.totalUsage?.inputTokenDetails?.cacheReadTokens ?? r.usage.inputTokenDetails?.cacheReadTokens ?? 0,
     ctx,
   };
 }
