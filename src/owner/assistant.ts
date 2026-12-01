@@ -26,6 +26,7 @@ import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarO
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
 import { acharMaquinas, desfazerFechamento, enviarCredito, fecharMaquina, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
 import { acharLoja, agarramais, agarramaisLigada, lojas } from '../integrations/agarramais.js';
+import { prepararMovimentacao, registrarMovimentacao } from '../integrations/agarramaisMovimentacao.js';
 import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquinas, registrarMaquinas, registrarTotalLoja } from '../integrations/agarramaisFechamento.js';
 import { consultarCompactPay } from '../integrations/plataformas/compactPayService.js';
 import { ROTAS_SISTEMAS } from '../integrations/rotas-sistemas.js';
@@ -612,6 +613,39 @@ loja = nome da loja ou "todas". mes = AAAA-MM de referência (padrão: mês ante
         if (alvo.length !== 1) return alvo.length ? { erro: 'Mais de uma loja com esse nome: qual delas?', opcoes: alvo.map((l) => l.nome) } : { erro: `Não achei a loja "${loja}".` };
         const r = await registrarTotalLoja({ loja: alvo[0], periodo: periodoDoMes(mes), dinheiro, cartaoPix: cartao_pix, taxaMedia: taxa_media, gastos: gastos_variaveis, observacao: `Fechamento pelo Maestro (${personaFor(here).name || 'dono'})` });
         return 'erro' in r ? r : { ok: done(`fechamento da loja registrado: ${r.resumo}`) };
+      },
+    }),
+
+    agarramais_movimentacao: tool({
+      description: `Movimentação de UMA máquina na AgarraMais: o mesmo que a tela Movimentações faz (registra coleta/abastecimento, desconta o estoque da loja e avisa o admin quando precisa).
+O produto vem sozinho (o da última visita) e, se a máquina tem desconto automático MachinePay/CompactPay, a quantidade atual também. Saiu e total depois são calculados.
+Preencha o que o dono disse: quantidade_atual (o que tem na máquina antes de abastecer), abastecidas, fichas, contador_in/contador_out (se ele tiver), produto (só se trocou; aí precisa do novo_padrao), retirada (+ devolver_retirada), retirada_estoque (não é venda), observacao.
+1) Chame SEM confirmado: volta o resumo, o que falta e os avisos. Se faltar algo, peça tudo numa mensagem só. Se estiver completo, mostre o resumo (e os avisos/travas, se houver) e pergunte uma vez: "posso registrar?".
+2) Com o sim, chame com confirmado=true e os mesmos dados.`,
+      inputSchema: z.object({
+        maquina: z.string().min(2), loja: z.string().optional(),
+        quantidade_atual: z.number().int().min(0).optional(), abastecidas: z.number().int().min(0).optional(), fichas: z.number().int().min(0).optional(),
+        contador_in: z.number().int().min(0).optional(), contador_out: z.number().int().min(0).optional(),
+        produto: z.string().optional(), novo_padrao: z.number().int().min(1).optional(),
+        retirada: z.number().int().min(0).optional(), devolver_retirada: z.boolean().optional(), retirada_estoque: z.boolean().optional(),
+        observacao: z.string().max(500).optional(),
+        confirmado: z.boolean().default(false),
+      }),
+      execute: async ({ confirmado, ...dados }) => {
+        const p = await prepararMovimentacao(dados);
+        if ('erro' in p) return p;
+        if (!p.pronto) return { faltam: p.faltam, ja_tenho: p.resumo, avisos: p.avisos, pergunta: 'Peça numa mensagem só o que falta.' };
+        if (!confirmado) {
+          return {
+            resumo: p.resumo,
+            travas: p.travas.length ? p.travas.map((t) => `${t} (na tela só a gestão passa: confirme com o dono que está certo)`) : undefined,
+            avisos: p.avisos.length ? p.avisos : undefined,
+            pergunta: 'Mostre o resumo (e as travas/avisos, se houver) e pergunte uma vez: posso registrar?',
+          };
+        }
+        const r = await registrarMovimentacao(p);
+        if ('erro' in r) return r;
+        return { ok: done(`movimentação registrada: ${p.resumo.split('\n')[0]} · saiu ${r.saiu} · total depois ${r.total_depois}${r.extras.length ? ` · ${r.extras.join(', ')}` : ''}`) };
       },
     }),
 
