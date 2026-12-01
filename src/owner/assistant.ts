@@ -27,7 +27,7 @@ import { catalogoPrimeplush, orcarPrimeplush, primeplush, primeplushAdmin, produ
 import { acharMaquinas, desfazerFechamento, enviarCredito, fecharCompactPay, fecharMaquina, previaFechamentoCompactPay, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
 import { acharLoja, agarramais, agarramaisLigada, lojas } from '../integrations/agarramais.js';
 import { prepararMovimentacao, registrarMovimentacao } from '../integrations/agarramaisMovimentacao.js';
-import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquinas, registrarMaquinas, registrarTotalLoja } from '../integrations/agarramaisFechamento.js';
+import { acharLojas, dinheiroPorMaquina, linhaTexto, periodoDoMes, previaMaquinas, registrarMaquinas, registrarTotalLoja, resumoBlynkLoja } from '../integrations/agarramaisFechamento.js';
 import { consultarCompactPay } from '../integrations/plataformas/compactPayService.js';
 import { ROTAS_SISTEMAS } from '../integrations/rotas-sistemas.js';
 import { compactar } from '../integrations/compactar.js';
@@ -616,19 +616,41 @@ loja = nome da loja ou "todas". mes = AAAA-MM de referência (padrão: mês ante
       },
     }),
     agarramais_fechamento_loja: tool({
-      description: 'Fechamento da LOJA na AgarraMais (total da loja, a opção "Registrar total da loja" da tela Registrar Dinheiro). Da loja não vem valor automático: use os valores que o dono passou (dinheiro, cartão/pix, taxa média em %, gastos variáveis com nome e valor). mes = AAAA-MM (padrão: mês anterior). Faltando valor, pergunte numa mensagem só antes de chamar.',
+      description: `Fechamento da LOJA na AgarraMais (total da loja, a opção "Registrar total da loja" da tela Registrar Dinheiro). mes = AAAA-MM (padrão: mês anterior).
+Loja com trocadora no Blynk: cartão/pix e dinheiro vêm sozinhos da trocadora. 1) Chame SEM confirmado: volta os valores. Mostre e pergunte uma vez só: "quer mudar o valor do dinheiro? posso registrar?". 2) Com o sim, chame com confirmado=true (e dinheiro só se ele mudou).
+Loja sem trocadora no Blynk: a ferramenta avisa; aí peça numa mensagem só o dinheiro e o cartão/pix e chame com eles e confirmado=true.
+Taxa média e gastos variáveis só se ele falar.`,
       inputSchema: z.object({
         loja: z.string().min(2),
         mes: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-        dinheiro: z.number().min(0),
-        cartao_pix: z.number().min(0),
+        dinheiro: z.number().min(0).optional().describe('só se o dono mudou o dinheiro (ou loja sem trocadora)'),
+        cartao_pix: z.number().min(0).optional().describe('só para loja sem trocadora no Blynk'),
         taxa_media: z.number().min(0).max(100).optional(),
         gastos_variaveis: z.array(z.object({ nome: z.string().min(1), valor: z.number().min(0), observacao: z.string().optional() })).optional(),
+        confirmado: z.boolean().default(false),
       }),
-      execute: async ({ loja, mes, dinheiro, cartao_pix, taxa_media, gastos_variaveis }) => {
+      execute: async ({ loja, mes, dinheiro, cartao_pix, taxa_media, gastos_variaveis, confirmado }) => {
         const alvo = await acharLojas(loja);
         if (alvo.length !== 1) return alvo.length ? { erro: 'Mais de uma loja com esse nome: qual delas?', opcoes: alvo.map((l) => l.nome) } : { erro: `Não achei a loja "${loja}".` };
-        const r = await registrarTotalLoja({ loja: alvo[0], periodo: periodoDoMes(mes), dinheiro, cartaoPix: cartao_pix, taxaMedia: taxa_media, gastos: gastos_variaveis, observacao: `Fechamento pelo Maestro (${personaFor(here).name || 'dono'})` });
+        const periodo = periodoDoMes(mes);
+        const b = await resumoBlynkLoja(alvo[0], mes);
+        const reais = (n: number) => `R$ ${n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        let din: number; let cartao: number;
+        if ('erro' in b) {
+          if (dinheiro == null || cartao_pix == null) return { sem_trocadora: `${alvo[0].nome} não tem trocadora no Blynk (${b.erro}).`, pergunta: 'Peça numa mensagem só o dinheiro e o cartão/pix do mês dessa loja.' };
+          din = dinheiro; cartao = cartao_pix;
+        } else {
+          din = dinheiro ?? b.dinheiro; cartao = b.cartaoPix;
+          if (!confirmado) {
+            return {
+              periodo: periodo.rotulo, trocadora: b.trocadora,
+              valores: `cartão/pix ${reais(b.cartaoPix)} · dinheiro ${reais(din)}${dinheiro != null && dinheiro !== b.dinheiro ? ` (a trocadora marcou ${reais(b.dinheiro)})` : ''} · total ${reais(cartao + din)}`,
+              aviso: b.parcial ? 'Mês ainda aberto: é o acumulado até agora.' : undefined,
+              pergunta: 'Mostre os valores e pergunte uma vez só: quer mudar o valor do dinheiro? Posso registrar?',
+            };
+          }
+        }
+        const r = await registrarTotalLoja({ loja: alvo[0], periodo, dinheiro: din, cartaoPix: cartao, taxaMedia: taxa_media, gastos: gastos_variaveis, observacao: `Fechamento pelo Maestro (${personaFor(here).name || 'dono'})${'erro' in b ? '' : ` · trocadora ${b.trocadora} (Blynk)`}` });
         return 'erro' in r ? r : { ok: done(`fechamento da loja registrado: ${r.resumo}`) };
       },
     }),

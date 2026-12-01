@@ -137,7 +137,27 @@ export async function registrarMaquinas(linhas: LinhaMaquina[], periodo: ReturnT
   return { feitas, puladas };
 }
 
-/** Total da loja (registrarTotalLoja): tudo digitado, porque da loja nao vem valor automatico. */
+/**
+ * Valores da trocadora de fichas da loja no Blynk (GET /blynk/lojas/:id/resumo?mes=AAAA-MM), como a tela:
+ * cartao/pix entra sozinho e o dinheiro da trocadora e o sugerido. Loja sem trocadora vinculada: erro (valores digitados).
+ */
+export async function resumoBlynkLoja(loja: Loja, mes?: string) {
+  const periodo = periodoDoMes(mes);
+  try {
+    const r: any = await agarramais(`/blynk/lojas/${loja.id}/resumo?mes=${periodo.mes}`);
+    const m = r?.mesReferencia;
+    if (!m) return { erro: 'o Blynk não trouxe o mês de referência' };
+    return {
+      periodo, trocadora: r.trocadora?.nome ?? 'trocadora',
+      cartaoPix: Number(m.cartaoPix || 0), dinheiro: Number(m.dinheiro || 0), total: Number(m.total || 0),
+      parcial: m.origem === 'mes_atual_parcial',
+    };
+  } catch (e) {
+    return { erro: String((e as Error).message).replace(/^AgarraMais respondeu \d+ em [^:]+: /, '').slice(0, 200) };
+  }
+}
+
+/** Total da loja (registrarTotalLoja). Com trocadora no Blynk os valores vem de la; sem, sao digitados. */
 export async function registrarTotalLoja(o: {
   loja: Loja; periodo: ReturnType<typeof periodoDoMes>; dinheiro: number; cartaoPix: number; taxaMedia?: number;
   gastos?: Array<{ nome: string; valor: number; observacao?: string }>; observacao: string;
