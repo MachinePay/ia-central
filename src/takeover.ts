@@ -93,7 +93,7 @@ export async function handleWhatsappFromMe(instance: string, p: { jid: string; t
     if (await handleSentinelCommand(normalizePhone(p.jid), p.text)) return; // ok 42, /status, /custos...
     if (await handleGabrielReply(p.text, p.quotedId)) return; // resposta a uma aprovacao
     const where = { instance, to: normalizePhone(p.jid) }; // responde no proprio "Voce" deste numero
-    await answerOwner(p.text, where);
+    await answerOwner(p.text, where, `${instance}:${p.id}`);
     return;
   }
   let thread = await findWaThread(instance, p.jid);

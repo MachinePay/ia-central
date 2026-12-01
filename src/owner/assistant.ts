@@ -131,8 +131,14 @@ async function rankByTalk(instance: string, people: Array<{ phone: string; name:
   return [...people].sort((a, b) => (n.get(b.phone) ?? 0) - (n.get(a.phone) ?? 0)).map((p) => ({ ...p, conversas: n.get(p.phone) ?? 0 }));
 }
 
-function tools(log: string[], here: string, where?: Where) {
+// acao que mexe em dinheiro (fechamento) so vale se a mensagem que acabou de chegar manda fazer
+const MANDA_FAZER = /\b(sim|pode|fecha|fechar|fechamentos?|confirm\w*|manda|faz|fa[cç]a|isso|ok|bora|vai|beleza|certo|claro|desfaz\w*|libera\w*)\b/i;
+
+const semAcento = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function tools(log: string[], here: string, where?: Where, pedido = '') {
   const done = (s: string) => { log.push(s); return s; };
+  const mandouFazer = MANDA_FAZER.test(pedido);
   const diasAtras = (n: number) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date(Date.now() - n * 86400_000));
   const umaMaquina = async (busca: string, plataforma?: string) => {
     const found = (await acharMaquinas(busca, plataforma as Plataforma | undefined)).filter((m) => m.plataforma !== 'compactpay');
@@ -140,8 +146,8 @@ function tools(log: string[], here: string, where?: Where) {
     if (found.length > 1) return { varias: found.slice(0, 10).map((m) => `${PLATAFORMAS[m.plataforma]} · ${m.nome} [${m.id}]${m.cliente ? ` · ${m.cliente}` : ''}`), pedir: 'Pergunte qual delas.' } as const;
     return found[0];
   };
-  const mandarPdf = async (m: Awaited<ReturnType<typeof acharMaquinas>>[number], desde: string) => {
-    const { pdf, resumo } = await pdfExtratoMaquina(m, desde);
+  const mandarPdf = async (m: Awaited<ReturnType<typeof acharMaquinas>>[number], desde: string, ate?: string) => {
+    const { pdf, resumo } = await pdfExtratoMaquina(m, desde, ate);
     if (!where) return `PDF gerado, mas sem conversa para mandar (${resumo})`;
     await sendDocument(where.instance, where.to, pdf, `extrato-${m.nome.replace(/[^w-]+/g, '-').toLowerCase()}-${desde}.pdf`, resumo);
     return `PDF do extrato enviado aqui (${resumo})`;
@@ -483,12 +489,12 @@ Ele pode pedir direto e já confirmado ("manda 5 reais na máquina 123, pode man
 
     // ------------------------------------------------------------ extrato em PDF, fechamento e desfazer (MachinePay e Machine Coin)
     maquina_extrato_pdf: tool({
-      description: 'Gera o PDF do extrato de uma máquina da MachinePay ou Machine Coin (pagamentos, bruto, taxas, líquido e comissão) e manda aqui no WhatsApp. desde = AAAA-MM-DD (padrão: últimos 30 dias, como o painel).',
-      inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }),
-      execute: async ({ busca, plataforma, desde }) => {
+      description: 'Gera o PDF do extrato de uma máquina da MachinePay ou Machine Coin (igual à impressão do painel) e manda aqui no WhatsApp. desde/ate = AAAA-MM-DD (padrão: últimos 30 dias até agora; "novembro inteiro" = desde 2026-11-01, ate 2026-11-30).',
+      inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }),
+      execute: async ({ busca, plataforma, desde, ate }) => {
         const m = await umaMaquina(busca, plataforma);
         if ('erro' in m || 'varias' in m) return m;
-        const r = await mandarPdf(m, desde ?? diasAtras(30));
+        const r = await mandarPdf(m, desde ?? diasAtras(30), ate);
         return { ok: done(r) };
       },
     }),
@@ -496,7 +502,8 @@ Ele pode pedir direto e já confirmado ("manda 5 reais na máquina 123, pode man
       description: `Faz o FECHAMENTO de uma máquina da MachinePay, Machine Coin ou CompactPay.
 MachinePay/Machine Coin (igual ao botão do painel): antes manda o PDF do extrato aqui no WhatsApp, depois fecha o período (desde, padrão últimos 30 dias, até agora). As vendas saem do bruto; dá para desfazer com maquina_desfazer_fechamento.
 CompactPay (pela API): mostra o que está em aberto no período e fecha (desde/ate, padrão últimos 30 dias até hoje); as vendas ficam marcadas como fechadas, nada é apagado.
-Confirme antes em uma linha (máquina, período e valor). Só chame com confirmado=true depois do sim. Se ele já pediu confirmando ("fecha a máquina X, pode fazer"), confirmado=true.`,
+desde/ate = AAAA-MM-DD ("novembro inteiro" = desde 2026-11-01, ate 2026-11-30); sem ate, fecha até agora.
+Confirme antes em uma linha (máquina, período e valor). Só chame com confirmado=true quando a MENSAGEM ATUAL do dono mandar fechar ("sim", "pode fechar", "fecha a X"). Um pedido antigo ("vou te mandar a lista e você fecha") NÃO vale como confirmação: quando a lista chegar, mostre as máquinas achadas e pergunte se pode fechar todas.`,
       inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin', 'compactpay']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), confirmado: z.boolean().default(false) }),
       execute: async ({ busca, plataforma, desde, ate, confirmado }) => {
         // CompactPay: pela API (o painel cyberpix e so da MachinePay/Machine Coin)
@@ -509,7 +516,7 @@ Confirme antes em uma linha (máquina, período e valor). Só chame com confirma
           const fim = ate ?? new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
           const p = await previaFechamentoCompactPay(m, ini, fim);
           const alvo = `${m.nome} [${m.id}] (CompactPay${m.cliente ? `, ${m.cliente}` : ''}) de ${ini.split('-').reverse().join('/')} a ${fim.split('-').reverse().join('/')}`;
-          if (!confirmado) return { confirmar: `Confirma o fechamento da ${alvo}? ${p.resumo}.` };
+          if (!confirmado || !mandouFazer) return { confirmar: `Confirma o fechamento da ${alvo}? ${p.resumo}.` };
           const r = await fecharCompactPay(m, ini, fim);
           if (r.jaExistia) return { ok: done(`esse período já estava fechado na CompactPay: ${alvo}`) };
           return r.ok
@@ -519,23 +526,40 @@ Confirme antes em uma linha (máquina, período e valor). Só chame com confirma
         const m = await umaMaquina(busca, plataforma === 'compactpay' ? undefined : plataforma);
         if ('erro' in m || 'varias' in m) return m;
         const ini = desde ?? diasAtras(30);
-        const alvo = `${m.nome} [${m.id}] (${PLATAFORMAS[m.plataforma]}${m.cliente ? `, ${m.cliente}` : ''}) de ${ini.split('-').reverse().join('/')} até agora`;
-        if (!confirmado) return { confirmar: `Confirma o fechamento da ${alvo}? Mando o PDF antes.` };
-        const pdf = await mandarPdf(m, ini).catch((e) => `PDF não foi gerado (${String((e as Error).message ?? e).slice(0, 120)})`);
-        const r = await fecharMaquina(m, ini);
+        const alvo = `${m.nome} [${m.id}] (${PLATAFORMAS[m.plataforma]}${m.cliente ? `, ${m.cliente}` : ''}) de ${ini.split('-').reverse().join('/')} até ${ate ? ate.split('-').reverse().join('/') : 'agora'}`;
+        if (!confirmado || !mandouFazer) return { confirmar: `Confirma o fechamento da ${alvo}? Mando o PDF antes.` };
+        const pdf = await mandarPdf(m, ini, ate).catch((e) => `PDF não foi gerado (${String((e as Error).message ?? e).slice(0, 120)})`);
+        const r = await fecharMaquina(m, ini, ate);
         return r.ok
           ? { ok: done(`fechamento feito: ${alvo} · bruto antes ${r.bruto_antes ?? '-'} · comissão ${r.comissao} · ${pdf}`), desfazer: 'Se precisar, dá para desfazer com maquina_desfazer_fechamento (mesmo período).' }
           : { erro: `o painel não fechou: ${r.mensagem}`, pdf };
       },
     }),
     maquina_desfazer_fechamento: tool({
-      description: 'DESFAZ o fechamento de uma máquina da MachinePay ou Machine Coin: as vendas do período voltam a contar no bruto. desde/ate = AAAA-MM-DD (use o mesmo início do fechamento; padrão últimos 30 dias até amanhã). Confirme antes; confirmado=true depois do sim.',
-      inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), confirmado: z.boolean().default(false) }),
-      execute: async ({ busca, plataforma, desde, ate, confirmado }) => {
+      description: 'DESFAZ o fechamento na MachinePay ou Machine Coin: as vendas do período voltam a contar no bruto. Uma máquina (busca) ou TODAS as máquinas de um cliente (cliente = nome do cliente no painel). desde/ate = AAAA-MM-DD (use o mesmo início do fechamento; padrão últimos 30 dias até amanhã). Confirme antes; confirmado=true depois do sim.',
+      inputSchema: z.object({ busca: z.string().optional(), cliente: z.string().min(2).optional(), plataforma: z.enum(['machinepay', 'machinecoin']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), confirmado: z.boolean().default(false) }),
+      execute: async ({ busca, cliente, plataforma, desde, ate, confirmado }) => {
+        const ini = desde ?? diasAtras(30);
+        if (cliente) {
+          const alvo = semAcento(cliente);
+          const ps = plataforma ? [plataforma] : (['machinepay', 'machinecoin'] as Plataforma[]).filter((p) => plataformasLigadas().includes(p));
+          const todas = (await Promise.all(ps.map((p) => listarMaquinas(p).catch(() => [])))).flat().filter((m) => m.cliente && semAcento(m.cliente).includes(alvo));
+          if (!todas.length) return { erro: `Não achei máquinas do cliente "${cliente}" na MachinePay/Machine Coin.` };
+          const nomes = [...new Set(todas.map((m) => m.cliente))].join(', ');
+          if (!confirmado || !mandouFazer) return { confirmar: `Confirma desfazer o fechamento de ${todas.length} máquinas do cliente ${nomes} desde ${ini.split('-').reverse().join('/')}?` };
+          let reabertos = 0;
+          const falhas: string[] = [];
+          for (const m of todas) {
+            const r = await desfazerFechamento(m, ini, ate).catch(() => ({ ok: false, reabertos: 0 }));
+            if (!r.ok) falhas.push(m.nome);
+            reabertos += r.reabertos;
+          }
+          return { ok: done(`fechamento desfeito em ${todas.length - falhas.length} máquinas do cliente ${nomes} · ${reabertos} pagamentos voltaram a contar`), falhas: falhas.length ? falhas : undefined };
+        }
+        if (!busca) return { erro: 'Diga a máquina (busca) ou o cliente.' };
         const m = await umaMaquina(busca, plataforma);
         if ('erro' in m || 'varias' in m) return m;
-        const ini = desde ?? diasAtras(30);
-        if (!confirmado) return { confirmar: `Confirma desfazer o fechamento da ${m.nome} [${m.id}] desde ${ini.split('-').reverse().join('/')}?` };
+        if (!confirmado || !mandouFazer) return { confirmar: `Confirma desfazer o fechamento da ${m.nome} [${m.id}] desde ${ini.split('-').reverse().join('/')}?` };
         const r = await desfazerFechamento(m, ini, ate);
         return r.ok ? { ok: done(`fechamento desfeito: ${m.nome} [${m.id}] · ${r.reabertos} pagamentos voltaram a contar`) } : { erro: 'o painel não confirmou o desfazer' };
       },
@@ -957,7 +981,42 @@ export function isSimpleRequest(text: string): boolean {
   return simple.test(t) && !complex.test(t);
 }
 
-export async function answerOwner(text: string, where: Where): Promise<string | undefined> {
+/**
+ * Mensagens do dono chegam em rajada (uma lista mandada linha por linha): espera uns segundos e responde tudo junto,
+ * uma conversa por vez. Se o worker cair no meio, a mesma mensagem nao roda de novo (nada de repetir fechamento).
+ */
+const JUNTAR_MS = 6_000;
+const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export async function answerOwner(text: string, where: Where, msgId?: string): Promise<string | undefined> {
+  if (msgId && !(await redis.set(`maestro:visto:${msgId}`, '1', 'EX', 86_400, 'NX'))) {
+    logger.warn({ msgId }, 'mensagem do dono ja tratada (retentativa depois de queda): nao roda de novo');
+    return undefined;
+  }
+  const k = `maestro:fila:${where.instance}:${where.to}`;
+  await redis.rpush(k, JSON.stringify({ t: text, at: Date.now() }));
+  await redis.expire(k, 600);
+  const meu = await redis.incr(`${k}:seq`);
+  await redis.expire(`${k}:seq`, 600);
+  await esperar(JUNTAR_MS);
+  if (Number(await redis.get(`${k}:seq`)) !== meu) return undefined; // chegou outra depois: ela responde tudo junto
+  const lock = `${k}:lock`;
+  const limite = Date.now() + 240_000;
+  while (!(await redis.set(lock, String(meu), 'PX', 180_000, 'NX'))) {
+    if (Date.now() > limite) break;
+    await esperar(1_000);
+  }
+  try {
+    const r = await redis.multi().lrange(k, 0, -1).del(k).exec();
+    const itens = ((r?.[0]?.[1] as string[] | undefined) ?? []).map((x) => { try { return JSON.parse(x) as { t: string; at: number }; } catch { return undefined; } })
+      .filter((x): x is { t: string; at: number } => !!x && Date.now() - x.at < 5 * 60_000); // sobra velha (de uma queda) nao volta
+    if (!itens.length) return undefined;
+    return await answerOwnerNow(itens.map((x) => x.t).join('\n'), where);
+  } finally {
+    if ((await redis.get(lock)) === String(meu)) await redis.del(lock);
+  }
+}
+
+async function answerOwnerNow(text: string, where: Where): Promise<string | undefined> {
   const isCentral = where.instance === centralInstance();
   // pelo Maestro: age no numero de quem pediu (Gabriel ou Leo), com historico, agenda e nome dele
   const here = isCentral
@@ -976,7 +1035,7 @@ export async function answerOwner(text: string, where: Where): Promise<string | 
       [here, text.slice(0, 4000), o.reply?.slice(0, 4000) ?? null, JSON.stringify(log), JSON.stringify(o.tools), JSON.stringify(o.errors), o.status, Date.now() - started, o.cost ?? null],
     ).catch((e) => logger.warn({ err: String(e) }, 'registro do Maestro nao salvo'));
   // aviso de "fazendo" se demorar: diz o que esta fazendo agora (ferramenta em andamento)
-  const toolset = allowedTools(tools(log, here, where), isCentral || instanceRole(here) === 'GABRIEL');
+  const toolset = allowedTools(tools(log, here, where, text), isCentral || instanceRole(here) === 'GABRIEL');
   let current = '';
   for (const [name, t] of Object.entries(toolset)) {
     const ex = (t as any).execute;

@@ -212,11 +212,22 @@ async function sessaoPainel(p: Plataforma) {
   return { base, H, get: async (path: string) => (await fetch(base + path, { headers: H, signal: AbortSignal.timeout(60_000) })).text() };
 }
 
-/** Extrato da maquina desde `inicio` (AAAA-MM-DD) ate agora: pagamentos, totais do painel e a comissao do periodo. */
-export async function extratoMaquina(m: Maquina, inicio: string) {
+/** Uma operacao pesada do painel por vez (extrato, PDF, fechamento): varias em paralelo estouraram a memoria do worker. */
+let filaPainel: Promise<unknown> = Promise.resolve();
+export function umaPorVez<T>(fn: () => Promise<T>): Promise<T> {
+  const r = filaPainel.then(fn, fn);
+  filaPainel = r.catch(() => undefined);
+  return r;
+}
+
+/** Fim do periodo: `ate` (AAAA-MM-DD) vai ate 23:59 daquele dia; sem `ate`, ate agora. */
+const fimDe = (ate?: string) => (ate ? `${ate}T23:59` : agoraBr());
+
+/** Extrato da maquina de `inicio` (AAAA-MM-DD) ate `ate` (ou agora): pagamentos, totais do painel e a comissao do periodo. */
+export async function extratoMaquina(m: Maquina, inicio: string, ate?: string) {
   soPainel(m);
   const svc: any = m.plataforma === 'machinepay' ? mp : mc;
-  const fim = agoraBr();
+  const fim = fimDe(ate);
   const [t, s] = await Promise.all([
     svc.consultarTransacoesMachinePay({ posId: m.id, inicio, fim }),
     svc.consultarFechamentoMachinePay({ posId: m.id, inicio, fim }).catch(() => null),
@@ -229,24 +240,32 @@ export async function extratoMaquina(m: Maquina, inicio: string) {
 }
 
 /** PDF do extrato no mesmo layout da impressao do painel (botao imprimir da tela Extrato · Recebimentos). */
-export async function pdfExtratoMaquina(m: Maquina, inicio: string): Promise<{ pdf: Buffer; resumo: string }> {
-  const e = await extratoMaquina(m, inicio);
+export function pdfExtratoMaquina(m: Maquina, inicio: string, ate?: string): Promise<{ pdf: Buffer; resumo: string }> {
+  return umaPorVez(async () => {
+  const e = await extratoMaquina(m, inicio, ate);
   const pdf = await pdfExtratoPainel(e.html, e.base, e.headers);
-  const resumo = `${m.nome} [${m.id}] de ${e.inicio.split('-').reverse().join('/')} até agora: ${e.totais ? `bruto ${brl(e.totais.brutoComTaxasMp)}` : `${e.quantidade} pagamentos`}, comissão ${e.comissao}`;
+  const resumo = `${m.nome} [${m.id}] de ${e.inicio.split('-').reverse().join('/')} até ${ate ? ate.split('-').reverse().join('/') : 'agora'}: ${e.totais ? `bruto ${brl(e.totais.brutoComTaxasMp)}` : `${e.quantidade} pagamentos`}, comissão ${e.comissao}`;
   return { pdf, resumo };
+  });
 }
 
 /** Fechamento do periodo (igual ao botao "Processar fechamento" do painel). Some do bruto; da para desfazer. */
-export async function fecharMaquina(m: Maquina, inicio: string) {
-  soPainel(m);
-  if (!m.usr) throw new Error('Não achei o cliente dessa máquina no painel.');
-  const e = await extratoMaquina(m, inicio);
-  const ses = await sessaoPainel(m.plataforma);
-  const html = await ses.get(`maquinas.php?acao=fechamento&tipo=maq&dataini=${b64(inicio)}&datafim=${b64(e.fim)}&valor=${b64(e.comissao)}&id=${m.usr}&pos_id=${m.id}`);
-  const txt = html.replace(/<[^>]+>/g, ' ');
-  const msg = txt.match(/alert\('([^']+)'\)/)?.[1] ?? txt.replace(/\s+/g, ' ').trim().slice(0, 200);
-  cache.delete(m.plataforma);
-  return { ok: /fechamento\s+conclu/i.test(txt), mensagem: msg, bruto_antes: e.totais ? brl(e.totais.brutoComTaxasMp) : undefined, comissao: e.comissao, periodo: `${inicio} até ${e.fim.replace('T', ' ')}` };
+export function fecharMaquina(m: Maquina, inicio: string, ate?: string) {
+  return umaPorVez(async () => {
+    soPainel(m);
+    if (!m.usr) throw new Error('Não achei o cliente dessa máquina no painel.');
+    const e = await extratoMaquina(m, inicio, ate);
+    const ses = await sessaoPainel(m.plataforma);
+    const html = await ses.get(`maquinas.php?acao=fechamento&tipo=maq&dataini=${b64(inicio)}&datafim=${b64(e.fim)}&valor=${b64(e.comissao)}&id=${m.usr}&pos_id=${m.id}`);
+    const txt = html.replace(/<[^>]+>/g, ' ');
+    cache.delete(m.plataforma);
+    // o painel nem sempre devolve um alerta: confere de verdade se as vendas sairam do periodo
+    const qtdDepois = (await extratoMaquina(m, inicio, ate).catch(() => undefined))?.html.match(/Quantidade de Vendas:\s*<span>(\d+)/)?.[1];
+    const qtdAntes = e.html.match(/Quantidade de Vendas:\s*<span>(\d+)/)?.[1];
+    const ok = /fechamento\s+conclu/i.test(txt) || (qtdDepois !== undefined && Number(qtdDepois) === 0);
+    const msg = txt.match(/alert\('([^']+)'\)/)?.[1] ?? (ok ? 'fechamento concluído' : `o painel não confirmou (vendas no período: antes ${qtdAntes ?? '?'}, depois ${qtdDepois ?? '?'})`);
+    return { ok, mensagem: msg, vendas_antes: qtdAntes, bruto_antes: e.totais ? brl(e.totais.brutoComTaxasMp) : undefined, comissao: e.comissao, periodo: `${inicio} até ${e.fim.replace('T', ' ')}` };
+  });
 }
 
 /** Desfaz o fechamento do periodo (alterar_situacao.php do painel): as vendas voltam a contar. */

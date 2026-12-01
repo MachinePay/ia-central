@@ -53,7 +53,7 @@ async function ingestWhatsapp(instance: string, data: any, owner?: string) {
         const raw = ev.metadata.raw as { key: unknown; message: unknown; base64?: string } | undefined;
         if (raw) text = [text, await mediaToText(instance, { item: ev.media[0], raw })].filter(Boolean).join('\n');
       }
-      await answerOwner(text || '(mandou um arquivo que não consegui abrir)', where);
+      await answerOwner(text || '(mandou um arquivo que não consegui abrir)', where, ev.externalMessageId);
     }
     return;
   }
