@@ -44,7 +44,7 @@ export async function learnFromTeam(maxThreads = 15): Promise<number> {
   const threads = await q<{ thread_id: string }>(
     // conversas pessoais (familia, amigos) nao viram conhecimento de empresa
     `SELECT DISTINCT m.thread_id FROM messages m JOIN threads t ON t.id = m.thread_id JOIN contacts c ON c.id = t.contact_id
-      WHERE m.direction = 'OUTBOUND' AND m.sender = 'HUMAN' AND m.learned_at IS NULL AND m.created_at > now() - interval '30 days'
+      WHERE m.direction = 'OUTBOUND' AND m.sender = 'HUMAN' AND NOT coalesce((m.metadata->>'auto')::boolean, false) AND m.learned_at IS NULL AND m.created_at > now() - interval '30 days'
         AND c.role <> 'PESSOAL'
       LIMIT $1`,
     [maxThreads],

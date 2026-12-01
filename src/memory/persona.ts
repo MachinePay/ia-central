@@ -20,7 +20,7 @@ export const INTIMATE_RE = /\b(amor|bb|bebe|beb[eê]|te amo+|amoo+|saudade|sdd|b
 export const NOT_INTIMATE_SQL = `m.content !~* '(\\mamor\\M|\\mbb\\M|\\mbeb[eê]\\M|\\mte amo|\\mamoo+|saudade|\\msdd\\M|\\mbeij|mozao|mozão|soninho|\\mvida\\M|nen[eé]m|\\mgat[ao]\\M|\\mlind[ao]\\M)'`;
 
 // mensagens que sao da pessoa (nao do robo antigo, nao comandos, nao rascunhos)
-export const HUMAN_TEXT_FILTER = `length(m.content) BETWEEN 2 AND 400 AND left(m.content, 1) NOT IN ('[', '/')
+export const HUMAN_TEXT_FILTER = `NOT coalesce((m.metadata->>'auto')::boolean, false) AND length(m.content) BETWEEN 2 AND 400 AND left(m.content, 1) NOT IN ('[', '/')
   AND m.content !~* '(senha|pix:|cpf|cnpj|\\d{3}\\.\\d{3}\\.\\d{3})'
   AND m.content !~* '(assistente|🤖|intelig[eê]ncia artificial|\\mia\\M|\\mbot\\M|rob[oô]|atendimento autom|📝 rascunho|aprova[cç][aã]o #|\\[aprova)'
   AND m.content !~ '^\\s*[•\\-\\*] '`;

@@ -81,7 +81,8 @@ export async function saveOutbound(threadId: string, content: string, sender: Ag
      VALUES ($1, $2, 'OUTBOUND', $3, $4, $5, $6, coalesce($7::timestamptz, now())) ON CONFLICT (external_id) DO NOTHING RETURNING *`,
     [threadId, externalId ?? null, sender, status, content, JSON.stringify(metadata), at ?? null],
   );
-  if (m && (status === 'SENT' || sender === 'HUMAN')) {
+  // mensagem automatica do WhatsApp Business ("horario de funcionamento") nao conta como cliente respondido
+  if (m && (status === 'SENT' || sender === 'HUMAN') && !metadata.auto) {
     await q(
       `UPDATE threads SET last_outbound_at = greatest(last_outbound_at, $3::timestamptz), msgs_since_summary = msgs_since_summary + 1,
          last_bot_at = CASE WHEN $2 <> 'HUMAN' THEN now() ELSE last_bot_at END WHERE id = $1`,

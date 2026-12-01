@@ -15,6 +15,28 @@ import { getMediaBase64 } from './channels/whatsapp/evolution.js';
 import type { MediaItem } from './domain/types.js';
 import { describeMedia } from './media.js';
 
+const AUTO_PADRAO = /^\s*(hor[aá]rio de (funcionamento|atendimento)|telefone do nosso suporte|(ol[aá][!,. ]*)?(obrigad[oa] por|agradecemos (o|seu|pelo)) (entrar em )?contato|no momento (n[aã]o|estamos)|estamos fora do (hor[aá]rio|expediente)|seja bem[- ]vindo)/i;
+const normTxt = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * Mensagem que saiu do celular sozinha (saudacao ou ausencia do WhatsApp Business):
+ * texto conhecido, ou o MESMO texto mandado em varias conversas e que saiu em menos de 20 s depois do cliente (ninguem digita tao rapido).
+ */
+export async function isAutoReply(threadId: string, text: string): Promise<boolean> {
+  const extra = process.env.AUTO_REPLY_PATTERNS ? new RegExp(process.env.AUTO_REPLY_PATTERNS, 'i') : undefined;
+  if (AUTO_PADRAO.test(text) || extra?.test(text)) return true;
+  if (text.length < 40) return false;
+  const rapido = await q<{ ok: boolean }>(
+    `SELECT (now() - max(created_at)) < interval '20 seconds' ok FROM messages WHERE thread_id = $1 AND direction = 'INBOUND'`, [threadId],
+  ).catch(() => [] as Array<{ ok: boolean }>);
+  if (!rapido[0]?.ok) return false;
+  const igual = await q<{ n: number }>(
+    `SELECT count(DISTINCT thread_id)::int n FROM messages WHERE direction = 'OUTBOUND' AND sender = 'HUMAN' AND created_at > now() - interval '30 days'
+        AND lower(regexp_replace(content, '[[:space:]]+', ' ', 'g')) = $1`, [normTxt(text).length ? text.toLowerCase().replace(/\s+/g, ' ').trim() : ''],
+  ).catch(() => [] as Array<{ n: number }>);
+  return (igual[0]?.n ?? 0) >= 3;
+}
+
 export const TAKEOVER_SECONDS = 30 * 60; // voce falou com o contato: a IA daquela conversa fica quieta 30 min
 const OLD_FROM_ME_SECONDS = 5 * 60;
 
@@ -91,6 +113,13 @@ export async function handleWhatsappFromMe(instance: string, p: { jid: string; t
   }
   if (await handleBotCommand(thread, p.text)) {
     await deleteForEveryone(instance, p.jid, p.id); // o cliente nao ve o comando
+    return;
+  }
+  // resposta automatica do WhatsApp Business ("Horario de funcionamento...", "Telefone do nosso suporte..."): fica no historico
+  // marcada como automatica, mas NAO e a equipe assumindo: a IA continua respondendo
+  if (p.text && (await isAutoReply(thread.id, p.text))) {
+    await saveOutbound(thread.id, p.text, 'HUMAN', 'SENT', { auto: true }, `wa:${instance}:${p.id}`);
+    logger.info({ threadId: thread.id }, 'mensagem automatica do WhatsApp: nao silencia a IA');
     return;
   }
   await applyTakeover(thread, p.text || '[mensagem/mídia enviada pela equipe]', `wa:${instance}:${p.id}`);

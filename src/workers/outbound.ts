@@ -33,7 +33,7 @@ export async function outboundWorker(job: Job) {
   // alguem da equipe respondeu enquanto a IA escrevia: a resposta da IA nao sai (senao o cliente recebe duas)
   if (mode === 'send' && agent !== 'HUMAN') {
     const humano = (await isTakeover(thread.id)) || !!(await one(
-      `SELECT 1 FROM messages h WHERE h.thread_id = $1 AND h.direction = 'OUTBOUND' AND h.sender = 'HUMAN'
+      `SELECT 1 FROM messages h WHERE h.thread_id = $1 AND h.direction = 'OUTBOUND' AND h.sender = 'HUMAN' AND NOT coalesce((h.metadata->>'auto')::boolean, false)
           AND h.created_at > coalesce((SELECT max(created_at) FROM messages WHERE thread_id = $1 AND direction = 'INBOUND' AND created_at <= $2), $2 - interval '10 minutes')
         LIMIT 1`, [thread.id, msg.created_at],
     ));

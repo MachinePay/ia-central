@@ -86,3 +86,12 @@ test('texto humano: sem reticencias', () => {
   assert.doesNotMatch(cleanHumanText('deixa eu ver... já te falo'), /\.\.\./);
   assert.equal(stripEmojis('Oi 😃'), 'Oi');
 });
+
+test('mensagem automatica do WhatsApp Business nao silencia a IA', async () => {
+  const { isAutoReply } = await import('../src/takeover.ts');
+  const id = '00000000-0000-0000-0000-000000000000';
+  assert.equal(await isAutoReply(id, 'Horário de funcionamento ⏰Segunda à sexta - Das 9:00 às 18:00 horas. Por favor, envie a sua mensagem'), true);
+  assert.equal(await isAutoReply(id, 'Telefone do nosso suporte :(11)91016-9732 atendimento de seg a sex das 9:00 às 18:00.'), true);
+  assert.equal(await isAutoReply(id, 'Boa tarde, tudo bem?'), false);
+  assert.equal(await isAutoReply(id, 'Segue link para pagamento'), false);
+});
