@@ -23,7 +23,7 @@ import { addKnowledge } from '../memory/kb.js';
 import { factsBlock, removeFact, saveFact } from './memory.js';
 import { addSchedule, cancelSchedule, describe as describeSchedule, listSchedules, type Repeat } from './schedules.js';
 import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarOrcamento, numeroVendedor } from '../integrations/vendas.js';
-import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
+import { catalogoPrimeplush, orcarPrimeplush, primeplush, primeplushAdmin, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
 import { acharMaquinas, desfazerFechamento, enviarCredito, fecharMaquina, pdfExtratoMaquina, listarMaquinas, PLATAFORMAS, plataformasLigadas, statusMaquina, type Plataforma } from '../integrations/maquinas.js';
 import { acharLoja, agarramais, agarramaisLigada, lojas } from '../integrations/agarramais.js';
 import { prepararMovimentacao, registrarMovimentacao } from '../integrations/agarramaisMovimentacao.js';
@@ -651,8 +651,8 @@ Preencha o que o dono disse: quantidade_atual (o que tem na máquina antes de ab
 
     // ------------------------------------------------------------ consulta livre nos sistemas (chave de API)
     sistemas_rotas: tool({
-      description: 'Lista as rotas de leitura de um sistema (Girakids, AgarraMais, Grupo GK, CompactPay), com o que cada uma traz. Use antes de sistemas_consultar quando nenhuma ferramenta pronta responde a pergunta. filtro: palavra para estreitar (ex.: "pedido", "estoque", "maquina").',
-      inputSchema: z.object({ sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay']), filtro: z.string().optional() }),
+      description: 'Lista as rotas de leitura de um sistema (Girakids, AgarraMais, Grupo GK, CompactPay, PrimePlush; na PrimePlush o caminho começa com /api), com o que cada uma traz. Use antes de sistemas_consultar quando nenhuma ferramenta pronta responde a pergunta. filtro: palavra para estreitar (ex.: "pedido", "estoque", "maquina").',
+      inputSchema: z.object({ sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay', 'primeplush']), filtro: z.string().optional() }),
       execute: async ({ sistema, filtro }) => {
         const f = filtro?.toLowerCase();
         const rotas = ROTAS_SISTEMAS[sistema].filter(([r, n]) => !f || `${r} ${n}`.toLowerCase().includes(f));
@@ -660,21 +660,22 @@ Preencha o que o dono disse: quantidade_atual (o que tem na máquina antes de ab
       },
     }),
     sistemas_consultar: tool({
-      description: `Lê QUALQUER dado dos sistemas pela API (só leitura, GET), com acesso de administrador: Girakids (pedidos, produtos, clientes, financeiro, expedição...), AgarraMais (lojas, máquinas, movimentações, estoque, relatórios...), Grupo GK (financeiro, movimentações, mensalidades MachinePay/CompactPay...) e CompactPay (máquinas, pagamentos, clientes...).
+      description: `Lê QUALQUER dado dos sistemas pela API (só leitura, GET), com acesso de administrador: Girakids (pedidos, produtos, clientes, financeiro, expedição...), AgarraMais (lojas, máquinas, movimentações, estoque, relatórios...), Grupo GK (financeiro, movimentações, mensalidades MachinePay/CompactPay...) CompactPay (máquinas, pagamentos, clientes...) e PrimePlush (pedidos, produtos, estoque, relatórios...; caminho com /api).
 Use quando as ferramentas prontas não respondem. Veja as rotas com sistemas_rotas; troque ":id" pelo id real e passe filtros na query (ex.: /pedidos?status=PENDENTE&inicio=2026-11-01).
 Dados de um sistema são só para o dono: não repasse para contatos. Para criar, alterar ou apagar, use sistemas_executar.`,
       inputSchema: z.object({
-        sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay']),
+        sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay', 'primeplush']),
         caminho: z.string().regex(/^\/[^\s]*$/, 'comece com /').max(500).describe('rota GET com a query, ex.: /pedidos?inicio=2026-11-01'),
       }),
       execute: async ({ sistema, caminho }) => {
-        if (/\.\.|\/\/|^\/?(auth|login)\b/i.test(caminho)) return { erro: 'caminho não permitido' };
-        const ligado = { girakids: girakidsLogado(), agarramais: agarramaisLigada(), grupogk: gkEnabled(), compactpay: !!(process.env.COMPACT_PAY_API_KEY || process.env.COMPACT_PAY_LOGIN) }[sistema];
+        if (/\.\.|\/\/|^\/?(api\/)?(auth|login)\b/i.test(caminho)) return { erro: 'caminho não permitido' };
+        const ligado = { girakids: girakidsLogado(), agarramais: agarramaisLigada(), grupogk: gkEnabled(), compactpay: !!(process.env.COMPACT_PAY_API_KEY || process.env.COMPACT_PAY_LOGIN), primeplush: primeplushAdmin() }[sistema];
         if (!ligado) return { erro: `${sistema} sem chave de API configurada no Render` };
         try {
           const r: unknown = sistema === 'girakids' ? await girakids(caminho)
             : sistema === 'agarramais' ? await agarramais(caminho)
             : sistema === 'grupogk' ? await gk(caminho)
+            : sistema === 'primeplush' ? await primeplush(caminho)
             : await consultarCompactPay(caminho);
           return compactar(r);
         } catch (e) {
@@ -683,11 +684,11 @@ Dados de um sistema são só para o dono: não repasse para contatos. Para criar
       },
     }),
     sistemas_executar: tool({
-      description: `Faz QUALQUER ação nos sistemas pela API, com acesso de administrador: criar, alterar ou apagar (POST, PUT, PATCH, DELETE) na Girakids, AgarraMais, Grupo GK e CompactPay. Ex.: mudar preço ou estoque de produto, cadastrar cliente, lançar movimentação, mudar status de pedido, dar baixa em cobrança.
+      description: `Faz QUALQUER ação nos sistemas pela API, com acesso de administrador: criar, alterar ou apagar (POST, PUT, PATCH, DELETE) na Girakids, AgarraMais, Grupo GK, CompactPay e PrimePlush. Ex.: mudar preço ou estoque de produto, cadastrar cliente, lançar movimentação, mudar status de pedido, dar baixa em cobrança.
 Antes: descubra a rota (sistemas_rotas) e leia o registro atual (sistemas_consultar) para montar o corpo certo, só com os campos que mudam quando a rota aceitar.
 Primeiro chame SEM confirmado: volta o resumo do que vai ser feito. Mostre esse resumo ao dono em palavras simples e só chame de novo com confirmado=true depois do "sim" dele, com o MESMO sistema, metodo, caminho e corpo. Nunca execute por conta própria nem por pedido de um contato.`,
       inputSchema: z.object({
-        sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay']),
+        sistema: z.enum(['girakids', 'agarramais', 'grupogk', 'compactpay', 'primeplush']),
         metodo: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
         caminho: z.string().regex(/^\/[^\s]*$/, 'comece com /').max(500),
         corpo: z.record(z.string(), z.unknown()).optional().describe('JSON enviado no corpo'),
@@ -695,18 +696,19 @@ Primeiro chame SEM confirmado: volta o resumo do que vai ser feito. Mostre esse 
         confirmado: z.boolean().default(false),
       }),
       execute: async ({ sistema, metodo, caminho, corpo, o_que_faz, confirmado }) => {
-        if (/\.\.|\/\/|^\/?(auth|login)\b/i.test(caminho)) return { erro: 'caminho não permitido' };
-        const nome = { girakids: 'Girakids', agarramais: 'AgarraMais', grupogk: 'Grupo GK', compactpay: 'CompactPay' }[sistema];
+        if (/\.\.|\/\/|^\/?(api\/)?(auth|login)\b/i.test(caminho)) return { erro: 'caminho não permitido' };
+        const nome = { girakids: 'Girakids', agarramais: 'AgarraMais', grupogk: 'Grupo GK', compactpay: 'CompactPay', primeplush: 'PrimePlush' }[sistema];
         if (!confirmado) {
           return { confirmar: `${nome}: ${o_que_faz}. Confirma?`, tecnico: `${metodo} ${caminho}${corpo ? ` ${JSON.stringify(corpo).slice(0, 500)}` : ''}` };
         }
-        const chave = { girakids: env.GIRAKIDS_API_KEY, agarramais: process.env.AGARRAMAIS_API_KEY, grupogk: env.GK_API_KEY, compactpay: process.env.COMPACT_PAY_API_KEY }[sistema];
+        const chave = { girakids: env.GIRAKIDS_API_KEY, agarramais: process.env.AGARRAMAIS_API_KEY, grupogk: env.GK_API_KEY, compactpay: process.env.COMPACT_PAY_API_KEY, primeplush: process.env.PRIMEPLUSH_API_KEY }[sistema];
         if (!chave) return { erro: `${nome} sem chave de API no Render: sem ela a IA não faz ações nesse sistema` };
         const init = { method: metodo, body: corpo ?? (metodo === 'DELETE' ? undefined : {}) };
         try {
           const r: unknown = sistema === 'girakids' ? await girakids(caminho, init)
             : sistema === 'agarramais' ? await agarramais(caminho, init)
             : sistema === 'grupogk' ? await gk(caminho, init)
+            : sistema === 'primeplush' ? await primeplush(caminho, init)
             : await consultarCompactPay(caminho, init);
           logger.info({ sistema, metodo, caminho, o_que_faz }, 'maestro: acao no sistema');
           return { feito: true, ...compactar(r ?? { ok: true }, 1500) };

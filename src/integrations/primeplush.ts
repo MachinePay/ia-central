@@ -97,12 +97,15 @@ export async function pdfPedidoPrimeplush(id: string): Promise<Buffer> {
   return Buffer.from(await r.arrayBuffer());
 }
 
-// ------------------------------------------------------------------ relatorio (admin)
-export const primeplushAdmin = () => !!process.env.PRIMEPLUSH_ADMIN_SENHA;
+// ------------------------------------------------------------------ admin (chave de API)
+// Chave da IA (PRIMEPLUSH_API_KEY, cabecalho X-API-Key): entra como admin, sem login.
+// A senha de admin (PRIMEPLUSH_ADMIN_SENHA) fica so de reserva enquanto a chave nao estiver no Render.
+const CHAVE = () => process.env.PRIMEPLUSH_API_KEY || '';
+export const primeplushAdmin = () => !!(CHAVE() || process.env.PRIMEPLUSH_ADMIN_SENHA);
 let token: { v: string; at: number } | undefined;
 async function adminToken(): Promise<string> {
   if (token && Date.now() - token.at < 7 * 3600_000) return token.v;
-  if (!primeplushAdmin()) throw new Error('PrimePlush sem a senha de admin (falta PRIMEPLUSH_ADMIN_SENHA no Render)');
+  if (!process.env.PRIMEPLUSH_ADMIN_SENHA) throw new Error('PrimePlush sem acesso de admin (falta PRIMEPLUSH_API_KEY no Render)');
   const r = await fetch(`${BASE()}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'admin', password: process.env.PRIMEPLUSH_ADMIN_SENHA }), signal: AbortSignal.timeout(60_000) });
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok || !j.token) throw new Error(`login de admin na PrimePlush recusado (${r.status})`);
@@ -110,13 +113,29 @@ async function adminToken(): Promise<string> {
   return j.token;
 }
 
+/** Qualquer rota da PrimePlush como admin (caminho com /api, ex.: /api/admin/management-report). */
+export async function primeplush<T = any>(path: string, init?: { method: string; body?: unknown }): Promise<T> {
+  if (!primeplushAdmin()) throw new Error('PrimePlush sem acesso de admin (falta PRIMEPLUSH_API_KEY no Render)');
+  const go = async (auth: Record<string, string>) => fetch(`${BASE()}${path}`, {
+    method: init?.method ?? 'GET', signal: AbortSignal.timeout(90_000),
+    headers: { ...auth, ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+  });
+  let r: Response;
+  if (CHAVE()) r = await go({ 'x-api-key': CHAVE() });
+  else {
+    r = await go({ authorization: `Bearer ${await adminToken()}` });
+    if (r.status === 401 || r.status === 403) { token = undefined; r = await go({ authorization: `Bearer ${await adminToken()}` }); }
+  }
+  if (!r.ok) throw new Error(`PrimePlush respondeu ${r.status} em ${path.split('?')[0]}: ${(await r.text().catch(() => '')).slice(0, 300)}`);
+  const txt = await r.text();
+  return (txt ? JSON.parse(txt) : null) as T;
+}
+
 /** Faturamento, pedidos, ticket medio, mais vendidos e alertas de estoque no periodo. */
 export async function relatorioPrimeplush(inicio: Date, fim: Date) {
   const qs = new URLSearchParams({ startAt: inicio.toISOString(), endAt: fim.toISOString() });
-  const r = await fetch(`${BASE()}/api/admin/management-report?${qs}`, { headers: { authorization: `Bearer ${await adminToken()}` }, signal: AbortSignal.timeout(90_000) });
-  if (r.status === 401 || r.status === 403) token = undefined;
-  if (!r.ok) throw new Error(`relatório da PrimePlush respondeu ${r.status}`);
-  const j: any = await r.json();
+  const j: any = await primeplush(`/api/admin/management-report?${qs}`);
   const s = j.summary ?? {};
   return {
     faturamento: brl(s.totalRevenue ?? 0), pedidos: s.successfulOrders ?? s.totalOrders, cancelados: s.canceledOrders, pendentes: s.pendingOrders,
