@@ -91,9 +91,19 @@ async function lerPainelCompleto(p: Plataforma, soCliente?: RegExp): Promise<any
   return all;
 }
 
+/** Leitura do painel em andamento: quem pedir junto espera a mesma (ler o painel inteiro usa ~75 MB; 4 juntas estouravam o worker). */
+const lendo = new Map<Plataforma, Promise<Maquina[]>>();
 export async function listarMaquinas(p: Plataforma, fresh = false): Promise<Maquina[]> {
   const hit = cache.get(p);
   if (!fresh && hit && Date.now() - hit.at < (p === 'compactpay' ? 2 : 5) * 60_000) return hit.list;
+  const andando = lendo.get(p);
+  if (andando) return andando;
+  const pr = lerMaquinas(p).finally(() => lendo.delete(p));
+  lendo.set(p, pr);
+  return pr;
+}
+
+async function lerMaquinas(p: Plataforma): Promise<Maquina[]> {
   let list: Maquina[];
   if (p === 'compactpay') {
     const rows: any[] = await cp.listarResumoDiaCompactPay();
@@ -258,7 +268,6 @@ export function fecharMaquina(m: Maquina, inicio: string, ate?: string) {
     const ses = await sessaoPainel(m.plataforma);
     const html = await ses.get(`maquinas.php?acao=fechamento&tipo=maq&dataini=${b64(inicio)}&datafim=${b64(e.fim)}&valor=${b64(e.comissao)}&id=${m.usr}&pos_id=${m.id}`);
     const txt = html.replace(/<[^>]+>/g, ' ');
-    cache.delete(m.plataforma);
     // o painel nem sempre devolve um alerta: confere de verdade se as vendas sairam do periodo
     const qtdDepois = (await extratoMaquina(m, inicio, ate).catch(() => undefined))?.html.match(/Quantidade de Vendas:\s*<span>(\d+)/)?.[1];
     const qtdAntes = e.html.match(/Quantidade de Vendas:\s*<span>(\d+)/)?.[1];
@@ -278,6 +287,5 @@ export async function desfazerFechamento(m: Maquina, inicio: string, fim?: strin
     body: new URLSearchParams({ pos_id: m.id, data_ini: inicio, data_fim: fim || diaBr(1) }),
   });
   const j: any = await r.json().catch(() => ({}));
-  cache.delete(m.plataforma);
   return { ok: !!j.ok, reabertos: Number(j.afetadas ?? 0) };
 }
