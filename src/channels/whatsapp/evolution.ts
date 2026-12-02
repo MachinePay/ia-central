@@ -42,6 +42,14 @@ export async function connectionState(instance: string): Promise<string> {
   return (r.instance ?? r).state;
 }
 
+/**
+ * Reinicia a conexao da instancia SEM logout (a sessao/QR continua). Resolve o numero "zumbi":
+ * a Evolution diz "open", mas as mensagens nao chegam (chaves da sessao embaralhadas, "Bad MAC").
+ */
+export async function restartInstance(instance: string) {
+  return evo('POST', `/instance/restart/${instance}`);
+}
+
 /** Aponta o webhook da instancia para a API nova. A sessao (QR) nao e tocada. */
 export async function setWebhook(instance: string) {
   return evo('POST', `/webhook/set/${instance}`, {

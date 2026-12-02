@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { decideApproval } from '../approvals/approvals.js';
-import { connectionState, connectQr, createInstance, logoutInstance, setSettings, setWebhook } from '../channels/whatsapp/evolution.js';
+import { connectionState, connectQr, createInstance, logoutInstance, restartInstance, setSettings, setWebhook } from '../channels/whatsapp/evolution.js';
 import { deliver } from '../delivery.js';
 import { getThread, setThread } from '../domain/repo.js';
 import type { Agent } from '../domain/types.js';
@@ -926,6 +926,17 @@ export async function panelRoutes(app: FastifyInstance) {
         return await connectQr(req.params.name);
       } catch (e: any) {
         return bad(reply, `Não consegui o QR agora: ${String(e.message).slice(0, 150)}`);
+      }
+    });
+
+    // reiniciar a conexao do numero sem desconectar (numero "mudo": conectado, mas nada chega)
+    api.post<{ Params: { name: string } }>('/api/whatsapp/instances/:name/restart', async (req, reply) => {
+      if (!instanceRoles().has(req.params.name)) return bad(reply, 'Número não encontrado.', 404);
+      try {
+        await restartInstance(req.params.name);
+        return { ok: true };
+      } catch (e: any) {
+        return bad(reply, `A Evolution recusou: ${String(e.message).slice(0, 150)}`);
       }
     });
 

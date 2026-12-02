@@ -1,4 +1,6 @@
+import { restartInstance } from '../channels/whatsapp/evolution.js';
 import { one, q } from '../lib/db.js';
+import { instanceRoles } from '../lib/env.js';
 import { normalizePhone, phoneVariants } from '../lib/phone.js';
 import { checkUrl } from './collectors/urls.js';
 import { SEVERITY_ICON } from './core.js';
@@ -7,8 +9,8 @@ import { ack, code, getIncident, openIncidents } from './incidents.js';
 import { formatIncident, sendAlert, type AlertContact } from './notify.js';
 
 const ROLE_CAN: Record<string, string[]> = {
-  OWNER: ['status', 'custos', 'incidentes', 'ok', 'detalhes', 'silenciar', 'monitor', 'check'],
-  ENGINEER: ['status', 'custos', 'incidentes', 'ok', 'detalhes', 'silenciar', 'monitor', 'check'],
+  OWNER: ['status', 'custos', 'incidentes', 'ok', 'detalhes', 'silenciar', 'monitor', 'check', 'reiniciar'],
+  ENGINEER: ['status', 'custos', 'incidentes', 'ok', 'detalhes', 'silenciar', 'monitor', 'check', 'reiniciar'],
   FINANCE: ['status', 'custos'],
   CLIENT_VIEWER: ['status'],
 };
@@ -89,6 +91,18 @@ export async function handleSentinelCommand(phone: string, text: string): Promis
       await q(`INSERT INTO sentinela.monitors (name, url) VALUES ($1, $2) ON CONFLICT (url, method) DO UPDATE SET enabled = true`, [name, url]);
       const r = await checkUrl({ url, method: 'GET', expect_status: [200], max_latency_ms: 5000, must_contain: [], must_not_contain: [] });
       await reply(`👀 Vigiando ${name} a cada 1 min. Agora: ${r.status === 'OK' ? `ok (${r.latencyMs} ms)` : r.problems.join('; ')}. Ajuste textos esperados no painel.`);
+      break;
+    }
+    case 'reiniciar': {
+      // /reiniciar joao -> reinicia a conexao do numero sem desconectar (numero mudo)
+      const nome = arg.trim().toLowerCase();
+      if (!instanceRoles().has(nome)) { await reply(`Use: /reiniciar <número>. Números: ${[...instanceRoles().keys()].join(', ')}`); break; }
+      try {
+        await restartInstance(nome);
+        await reply(`🔄 Conexão do "${nome}" reiniciada (sem desconectar). Se em 30 min continuar sem chegar mensagem, leia o QR de novo.`);
+      } catch (e) {
+        await reply(`A Evolution recusou reiniciar "${nome}": ${String((e as Error).message ?? e).slice(0, 150)}`);
+      }
       break;
     }
     case 'check': {

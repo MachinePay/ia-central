@@ -62,6 +62,8 @@ const schema = z.object({
   // Sentinela
   SENTINEL_ENABLED: z.string().default('true').transform((v) => v !== 'false'),
   SENTINEL_INSTANCE: z.string().default(''),      // instancia que manda os alertas (padrao: a das aprovacoes)
+  // numero mudo (conectado, mas sem mensagens): o Sentinela reinicia a conexao sozinho, uma vez por incidente
+  WA_AUTO_RESTART: z.string().default('true').transform((v) => v !== 'false'),
   RENDER_API_KEY: z.string().default(''),
   VERCEL_TOKEN: z.string().default(''),
   VERCEL_TEAM_ID: z.string().default(''),

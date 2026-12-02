@@ -2,7 +2,8 @@ import { generateObject } from 'ai';
 import { z } from 'zod';
 import { sendText } from '../channels/whatsapp/evolution.js';
 import { one, q } from '../lib/db.js';
-import { approvalInstance, env } from '../lib/env.js';
+import { approvalInstance, env, instanceRoles } from '../lib/env.js';
+import { redis } from '../lib/redis.js';
 import { addCost, costUsd, withFallback } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
 import { normalizePhone } from '../lib/phone.js';
@@ -19,9 +20,20 @@ export type AlertContact = {
 export const alertInstance = () => env.SENTINEL_INSTANCE || approvalInstance();
 
 export async function sendAlert(phone: string, text: string) {
-  const inst = alertInstance();
-  if (!inst) throw new Error('sem instancia para alertas');
-  return sendText(inst, phone, redact(text));
+  const first = alertInstance();
+  if (!first) throw new Error('sem instancia para alertas');
+  // numero com problema aberto (mudo/desconectado) nao e confiavel para avisar: tenta os outros antes
+  const ruins = new Set((await q<{ r: string }>(
+    `SELECT replace(resource_id, 'self:whatsapp:', '') r FROM sentinela.incidents
+      WHERE status <> 'RESOLVED' AND rule_id IN ('whatsapp-silent', 'whatsapp-down')`,
+  ).catch(() => [])).map((x) => x.r));
+  const outros = [...instanceRoles()].filter(([n, role]) => role !== 'OFF' && n !== first).map(([n]) => n);
+  const ordem = [first, ...outros].sort((a, b) => Number(ruins.has(a)) - Number(ruins.has(b)));
+  let erro: unknown;
+  for (const inst of ordem) {
+    try { return await sendText(inst, phone, redact(text)); } catch (e) { erro = e; }
+  }
+  throw erro;
 }
 
 /** Garante que o dono recebe alertas mesmo antes de cadastrar contatos no painel. */
@@ -145,7 +157,9 @@ export async function notify(incidentId: number, kind: 'opened' | 'resolved' | '
     ? `✅ Resolvido ${code(inc.id)} · ${inc.title}\nDurou ${duration < 60 ? `${duration} min` : `${(duration / 60).toFixed(1)} h`}.`
     : kind === 'escalated'
       ? `⏫ Sem resposta há 10 min\n${formatIncident(inc)}`
-      : formatIncident(inc);
+      : kind === 'reminder'
+        ? `🔁 Continua aberto (desde ${new Date(inc.opened_at).toLocaleString('pt-BR', { timeZone: env.TIMEZONE, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})\n${formatIncident(inc)}`
+        : formatIncident(inc);
   let sent = 0;
   for (const c of contacts) {
     if (kind !== 'resolved' && inc.severity !== 'CRITICAL' && inQuietHours(c)) {
@@ -178,4 +192,14 @@ export async function sweepEscalations() {
     `SELECT id FROM sentinela.incidents WHERE status = 'OPEN' AND severity = 'CRITICAL' AND notified_at < now() - interval '10 minutes' AND escalated_at IS NULL`,
   );
   for (const i of crit) await notify(i.id, 'escalated');
+
+  // WhatsApp mudo/desconectado: clientes sem resposta. Um aviso so se perde; lembra a cada 2 h ate alguem
+  // responder "ok <numero>" ou resolver (licao de 01/12: o joao ficou 24 h mudo com um unico aviso)
+  const abertos = await q<{ id: number }>(
+    `SELECT id FROM sentinela.incidents WHERE status = 'OPEN' AND rule_id IN ('whatsapp-silent', 'whatsapp-down')
+        AND notified_at < now() - interval '2 hours'`,
+  );
+  for (const i of abertos) {
+    if (await redis.set(`sentinela:lembrete:${i.id}`, '1', 'EX', 2 * 3600, 'NX')) await notify(i.id, 'reminder');
+  }
 }
