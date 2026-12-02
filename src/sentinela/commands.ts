@@ -1,6 +1,6 @@
 import { restartInstance } from '../channels/whatsapp/evolution.js';
 import { one, q } from '../lib/db.js';
-import { instanceRoles } from '../lib/env.js';
+import { instanceLabel, instanceRoles } from '../lib/env.js';
 import { normalizePhone, phoneVariants } from '../lib/phone.js';
 import { checkUrl } from './collectors/urls.js';
 import { SEVERITY_ICON } from './core.js';
@@ -15,7 +15,7 @@ const ROLE_CAN: Record<string, string[]> = {
   CLIENT_VIEWER: ['status'],
 };
 
-const COMMAND = /^\s*(?:\/(status|custos|incidentes|silenciar|monitor|check)\b(.*)|(ok|detalhes)\s+#?(?:I-)?(\d+))\s*$/i;
+const COMMAND = /^\s*(?:\/(status|custos|incidentes|silenciar|monitor|check|reiniciar)\b(.*)|(ok|detalhes)\s+#?(?:I-)?(\d+))\s*$/i;
 
 export async function statusText(): Promise<string> {
   const incs = await openIncidents();
@@ -95,13 +95,16 @@ export async function handleSentinelCommand(phone: string, text: string): Promis
     }
     case 'reiniciar': {
       // /reiniciar joao -> reinicia a conexao do numero sem desconectar (numero mudo)
-      const nome = arg.trim().toLowerCase();
-      if (!instanceRoles().has(nome)) { await reply(`Use: /reiniciar <número>. Números: ${[...instanceRoles().keys()].join(', ')}`); break; }
+      // aceita o nome da instancia ("nucleo") ou o da pessoa ("leo"/"Léo")
+      const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+      const alvo = plain(arg);
+      const nome = [...instanceRoles().keys()].find((n) => n === alvo || plain(instanceLabel(n)) === alvo);
+      if (!nome) { await reply(`Use: /reiniciar <número>. Números: ${[...instanceRoles().keys()].map((n) => plain(instanceLabel(n))).join(', ')}`); break; }
       try {
         await restartInstance(nome);
-        await reply(`🔄 Conexão do "${nome}" reiniciada (sem desconectar). Se em 30 min continuar sem chegar mensagem, leia o QR de novo.`);
+        await reply(`🔄 Conexão do "${instanceLabel(nome)}" reiniciada (sem desconectar). Se em 30 min continuar sem chegar mensagem, leia o QR de novo.`);
       } catch (e) {
-        await reply(`A Evolution recusou reiniciar "${nome}": ${String((e as Error).message ?? e).slice(0, 150)}`);
+        await reply(`A Evolution recusou reiniciar "${instanceLabel(nome)}": ${String((e as Error).message ?? e).slice(0, 150)}`);
       }
       break;
     }

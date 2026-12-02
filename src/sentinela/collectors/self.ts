@@ -2,7 +2,7 @@ import { connectionState, restartInstance } from '../../channels/whatsapp/evolut
 import { one } from '../../lib/db.js';
 import { logger } from '../../lib/logger.js';
 import { redis } from '../../lib/redis.js';
-import { env, instanceRoles, setting } from '../../lib/env.js';
+import { env, instanceLabel, instanceRoles, setting } from '../../lib/env.js';
 import { respondQueue } from '../../lib/queues.js';
 import { isBusinessHours } from '../../lib/util.js';
 import { saveObservation, upsertResource } from '../core.js';
@@ -19,6 +19,7 @@ export async function collectSelf() {
   for (const [name, role] of instanceRoles()) {
     if (role === 'OFF') continue;
     const resourceId = `self:whatsapp:${name}`;
+    const label = instanceLabel(name);
     let state = 'erro';
     try { state = await connectionState(name); } catch { /* Evolution fora */ }
     // "esperado": quantas mensagens costumam chegar nesta mesma janela de horario (do ultimo recebimento ate agora),
@@ -44,11 +45,11 @@ export async function collectSelf() {
     const prev = await one<{ status: string }>(
       `SELECT status FROM sentinela.observations WHERE resource_id = $1 AND kind = 'whatsapp_state' ORDER BY observed_at DESC LIMIT 1`, [resourceId],
     );
-    await upsertResource({ source: 'SELF', externalId: `whatsapp:${name}`, name: `WhatsApp ${name}`, kind: 'whatsapp', status: ok ? 'OK' : 'FAIL', meta: { state, role, lastInboundAt: last?.at, messages7d: last?.usual, expectedSinceLast: expected } });
-    await saveObservation({ source: 'SELF', resourceId, resourceName: `WhatsApp ${name}`, kind: 'whatsapp_state', status: ok ? 'OK' : 'FAIL', details: { state, expected } });
+    await upsertResource({ source: 'SELF', externalId: `whatsapp:${name}`, name: `WhatsApp ${label}`, kind: 'whatsapp', status: ok ? 'OK' : 'FAIL', meta: { state, role, lastInboundAt: last?.at, messages7d: last?.usual, expectedSinceLast: expected } });
+    await saveObservation({ source: 'SELF', resourceId, resourceName: `WhatsApp ${label}`, kind: 'whatsapp_state', status: ok ? 'OK' : 'FAIL', details: { state, expected } });
 
     if (!ok && prev?.status === 'FAIL') {
-      await raise({ ruleId: 'whatsapp-down', source: 'SELF', resourceId, severity: 'CRITICAL', title: `WhatsApp "${name}" desconectado (${state})`, detail: 'Reconecte a instância na Evolution (pode precisar de QR code).' });
+      await raise({ ruleId: 'whatsapp-down', source: 'SELF', resourceId, severity: 'CRITICAL', title: `WhatsApp "${label}" desconectado (${state})`, detail: 'Reconecte a instância na Evolution (pode precisar de QR code).' });
     } else if (ok) {
       await clear('whatsapp-down', resourceId);
     }
@@ -58,20 +59,20 @@ export async function collectSelf() {
     const mudoLongo = (last?.usual ?? 0) >= 20 && hours !== null && hours > SILENCE_HOURS && isBusinessHours(setting('BUSINESS_HOURS'), env.TIMEZONE);
     if (ok && (mudoRapido || mudoLongo)) {
       const desde = new Date(last!.at!).toLocaleString('pt-BR', { timeZone: env.TIMEZONE, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-      let acao = 'Reinicie a conexão (no painel ou mande "/reiniciar ' + name + '" aqui). Se continuar mudo, leia o QR de novo no celular.';
+      let acao = 'Reinicie a conexão (no painel ou mande "/reiniciar ' + label.toLowerCase() + '" aqui). Se continuar mudo, leia o QR de novo no celular.';
       if (env.WA_AUTO_RESTART && (await redis.set(`sentinela:auto-restart:${name}`, '1', 'EX', 3 * 3600, 'NX'))) {
         const r = await restartInstance(name).then(() => 'ok', (e) => String((e as Error).message ?? e).slice(0, 120));
         logger.warn({ name, r }, 'numero mudo: conexao reiniciada automaticamente');
         acao = r === 'ok'
-          ? `Reiniciei a conexão sozinho agora. Se em 30 min continuar sem chegar nada, leia o QR de novo no celular (${name}).`
-          : `Tentei reiniciar sozinho e a Evolution recusou (${r}). Leia o QR de novo no celular (${name}).`;
+          ? `Reiniciei a conexão sozinho agora. Se em 30 min continuar sem chegar nada, leia o QR de novo no celular (${label}).`
+          : `Tentei reiniciar sozinho e a Evolution recusou (${r}). Leia o QR de novo no celular (${label}).`;
       } else if (env.WA_AUTO_RESTART) {
-        acao = `Já reiniciei a conexão nas últimas 3 h e continua mudo: leia o QR de novo no celular (${name}).`;
+        acao = `Já reiniciei a conexão nas últimas 3 h e continua mudo: leia o QR de novo no celular (${label}).`;
       }
       const h = hours! < 1 ? `${Math.round(hours! * 60)} min` : `${Math.round(hours!)} h`;
       await raise({
         ruleId: 'whatsapp-silent', source: 'SELF', resourceId, severity: 'CRITICAL',
-        title: `WhatsApp "${name}" mudo: nenhuma mensagem há ${h}`,
+        title: `WhatsApp "${label}" mudo: nenhuma mensagem há ${h}`,
         detail: `Última mensagem (recebida ou mandada pelo celular): ${desde}${expected ? ` · nesse horário costumam passar ~${Math.round(expected)}` : ''}. A Evolution diz "conectado", mas nada chega: clientes deste número estão sem resposta. ${acao}`,
       });
     } else if (hours !== null && hours < 0.5) {

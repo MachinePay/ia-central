@@ -7,7 +7,7 @@ import { deliver } from '../delivery.js';
 import { getThread, setThread } from '../domain/repo.js';
 import type { Agent } from '../domain/types.js';
 import { one, q } from '../lib/db.js';
-import { centralInstance, EDITABLE_SETTINGS, emailsByNumber, env, instanceRoles, numberRule, personaFor, setting, type EditableSetting } from '../lib/env.js';
+import { centralInstance, EDITABLE_SETTINGS, emailsByNumber, env, instanceLabel, instanceRoles, numberRule, personaFor, setting, type EditableSetting } from '../lib/env.js';
 import { buildContactTreatment, buildPersonaProfile, countPersonaMessages, getPersonaProfile, savePersonaProfile } from '../memory/persona.js';
 import { EVENTS_CHANNEL } from '../lib/events.js';
 import { costToday } from '../lib/llm.js';
@@ -284,7 +284,7 @@ export async function panelRoutes(app: FastifyInstance) {
       );
       const flags = rows.length ? await redis.mget(rows.map((r: any) => keys.takeover(r.id))) : [];
       const nameOf = await nameResolver();
-      let out = rows.map((r: any, i) => ({ ...r, contact: r.channel === 'WHATSAPP' ? nameOf(r.instance, r.phone, r.contact) : r.contact, last_content: String(r.last_content ?? '').replace(/^⁣/, '').slice(0, 140), takeover: !!flags[i] }));
+      let out = rows.map((r: any, i) => ({ ...r, instance_label: instanceLabel(r.instance), contact: r.channel === 'WHATSAPP' ? nameOf(r.instance, r.phone, r.contact) : r.contact, last_content: String(r.last_content ?? '').replace(/^⁣/, '').slice(0, 140), takeover: !!flags[i] }));
       if (f.takeover === '1') out = out.filter((r) => r.takeover);
       return { items: out, nextCursor: rows.length === 50 ? (rows[49] as any).last_at : null };
     });
@@ -309,7 +309,8 @@ export async function panelRoutes(app: FastifyInstance) {
         (contact as any).name = nameOf(thread.instance, (contact as any).phone, agenda?.name ?? (contact as any).name);
       }
       return {
-        thread, contact, approvals, tickets, runs, otherThreads: other,
+        thread: { ...thread, instance_label: instanceLabel(thread.instance) }, contact, approvals, tickets, runs,
+        otherThreads: other.map((t: any) => ({ ...t, instance_label: instanceLabel(t.instance) })),
         takeover: takeover === -1 ? { on: true, until: null } : takeover > 0 ? { on: true, until: new Date(Date.now() + takeover * 1000) } : { on: false },
         messages: messages.reverse().map((m: any) => ({ ...m, content: String(m.content).replace(/^⁣/, '') })),
       };

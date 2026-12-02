@@ -109,7 +109,7 @@ function InboxRow({ t, active, onClick, onResolved }: { t: any; active: boolean;
             {t.last_direction === 'OUTBOUND' && <span>{t.last_status === 'DRAFT' ? '📝 ' : ''}{AGENTS[t.last_sender as AgentKey]?.name ?? ''}: </span>}{t.last_content}
           </p>
           <div className="mt-1 flex flex-wrap gap-1">
-            <Pill>{t.instance}</Pill>
+            <Pill>{t.instance_label ?? t.instance}</Pill>
             {t.unanswered && <Pill tone="cyan">sem resposta</Pill>}
             {t.pending > 0 && <Pill tone="amber">aprovação</Pill>}
             {t.takeover && <Pill tone="coral">com a equipe</Pill>}
@@ -162,7 +162,7 @@ function ThreadView({ id, back }: { id: string; back: () => void }) {
           <AgentAvatar agent={d.takeover.on ? 'HUMAN' : d.thread.active_agent} size={30} />
           <div className="min-w-0">
             <p className="truncate font-semibold">{contactName}</p>
-            <p className="text-[12px] text-text-2">{d.thread.channel === 'GMAIL' ? d.contact.email : phone(d.contact.phone)} · número {d.thread.instance} · {d.takeover.on ? `com você${d.takeover.until ? ` até ${new Date(d.takeover.until).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}` : `atendido por ${AGENTS[d.thread.active_agent as AgentKey]?.name}`}</p>
+            <p className="text-[12px] text-text-2">{d.thread.channel === 'GMAIL' ? d.contact.email : phone(d.contact.phone)} · número {d.thread.instance_label ?? d.thread.instance} · {d.takeover.on ? `com você${d.takeover.until ? ` até ${new Date(d.takeover.until).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}` : `atendido por ${AGENTS[d.thread.active_agent as AgentKey]?.name}`}</p>
           </div>
           <div className="ml-auto flex flex-wrap gap-1.5">
             {d.takeover.on ? (
@@ -306,7 +306,7 @@ function ContextPanel({ d, onChanged }: { d: any; onChanged: () => void }) {
         </Section>
       )}
       {d.tickets.length > 0 && <Section title="Chamados">{d.tickets.map((t: any) => <p key={t.id} className="text-[13px]">{t.priority} · {t.category} · {t.summary.slice(0, 80)}</p>)}</Section>}
-      {d.otherThreads.length > 0 && <Section title="Outros canais">{d.otherThreads.map((t: any) => <Link key={t.id} to="/conversas/$id" params={{ id: t.id }} className="block text-[13px] text-cyan">{t.channel} · {t.instance}</Link>)}</Section>}
+      {d.otherThreads.length > 0 && <Section title="Outros canais">{d.otherThreads.map((t: any) => <Link key={t.id} to="/conversas/$id" params={{ id: t.id }} className="block text-[13px] text-cyan">{t.channel} · {t.instance_label ?? t.instance}</Link>)}</Section>}
       <Section title="Últimas decisões da IA">
         <ul className="space-y-1.5 text-[12px]">
           {d.runs.map((r: any) => (

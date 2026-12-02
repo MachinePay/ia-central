@@ -145,6 +145,15 @@ export function personaFor(instance: string): Persona {
 /** ATENDIMENTO: agentes atendem | GABRIEL: numero pessoal | OBSERVAR: so registra e aprende | OFF: ignora */
 export type InstanceRole = 'ATENDIMENTO' | 'GABRIEL' | 'OBSERVAR' | 'CENTRAL' | 'OFF';
 
+/** Nome para mostrar de um numero (o da persona: "nucleo" -> "Léo"); sem persona, o proprio nome da instancia. */
+export function instanceLabel(instance: string): string {
+  for (const part of setting('PERSONAS').split(/[;\n]/)) {
+    const [inst, rest] = part.split(/:(.*)/s).map((s) => s?.trim());
+    if (inst === instance && rest) return rest.split('|')[0].trim() || instance;
+  }
+  return instance;
+}
+
 /** "joao:ATENDIMENTO,gabriel:GABRIEL" -> Map */
 export function instanceRoles(): Map<string, InstanceRole> {
   const m = new Map<string, InstanceRole>();
