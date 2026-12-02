@@ -914,7 +914,7 @@ export async function panelRoutes(app: FastifyInstance) {
         if (!/already|exist/i.test(String(e.message))) return bad(reply, `A Evolution recusou: ${String(e.message).slice(0, 200)}`);
       }
       await setWebhook(name).catch(() => undefined);
-      await setSettings(name, { rejectCall: role !== 'GABRIEL' }).catch(() => undefined);
+      await setSettings(name, { rejectCall: false }).catch(() => undefined);
       await saveSetting('WA_INSTANCES', [...[...instanceRoles()].map(([n, r]) => `${n}:${r}`), `${name}:${role}`].join(','), user(req));
       if (persona) {
         const others = setting('PERSONAS').split(/[;\n]/).filter((p) => p.trim() && !p.startsWith(`${name}:`));

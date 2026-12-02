@@ -16,7 +16,7 @@ for (const i of list) {
   console.log(`- ${i.name}: ${i.connectionStatus} (${i.ownerJid ?? 'sem numero'}) -> papel ${role}`);
   if (!apply || role === 'OFF') continue;
   await setWebhook(i.name);
-  await setSettings(i.name, { rejectCall: role === 'ATENDIMENTO' }); // no numero pessoal nunca recusa ligacao
+  await setSettings(i.name, { rejectCall: false }); // ligacao toca normal no celular (recusar com mensagem soava grosso)
   console.log('  webhook e configuracoes aplicados');
 }
 if (!apply) console.log('\nNada mudou. Rode com --apply para apontar os webhooks para a API nova.');

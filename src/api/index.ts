@@ -4,7 +4,7 @@ import { FastifyAdapter } from '@bull-board/fastify';
 import Fastify from 'fastify';
 import { OAuth2Client } from 'google-auth-library';
 import { timingSafeEqual } from 'node:crypto';
-import { connectionState, setWebhook } from '../channels/whatsapp/evolution.js';
+import { connectionState, setSettings, setWebhook } from '../channels/whatsapp/evolution.js';
 import { pool } from '../lib/db.js';
 import { env, instanceRoles } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
@@ -118,6 +118,8 @@ app.register(async (scope) => {
 app.listen({ port: env.PORT, host: '0.0.0.0' }).then(() => {
   // garante que cada numero manda tambem os contatos (nome salvo na agenda) para este sistema
   for (const [name, role] of instanceRoles()) if (role !== 'OFF') void setWebhook(name).catch((e) => logger.warn({ err: String(e), name }, 'webhook nao atualizado'));
+  // nunca recusar ligacao com mensagem automatica ("Nao atendo ligacoes por aqui" soava grosso, 02/12): toca normal no celular
+  for (const [name, role] of instanceRoles()) if (role !== 'OFF') void setSettings(name, { rejectCall: false }).catch((e) => logger.warn({ err: String(e), name }, 'configuracao de ligacao nao aplicada'));
 }).catch((e) => {
   logger.fatal(e);
   process.exit(1);

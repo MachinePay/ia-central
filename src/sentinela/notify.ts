@@ -193,13 +193,5 @@ export async function sweepEscalations() {
   );
   for (const i of crit) await notify(i.id, 'escalated');
 
-  // WhatsApp mudo/desconectado: clientes sem resposta. Um aviso so se perde; lembra a cada 2 h ate alguem
-  // responder "ok <numero>" ou resolver (licao de 01/12: o joao ficou 24 h mudo com um unico aviso)
-  const abertos = await q<{ id: number }>(
-    `SELECT id FROM sentinela.incidents WHERE status = 'OPEN' AND rule_id IN ('whatsapp-silent', 'whatsapp-down')
-        AND notified_at < now() - interval '2 hours'`,
-  );
-  for (const i of abertos) {
-    if (await redis.set(`sentinela:lembrete:${i.id}`, '1', 'EX', 2 * 3600, 'NX')) await notify(i.id, 'reminder');
-  }
+  // sem lembretes: um aviso quando cai e um quando volta (pedido do Gabriel em 02/12, chegava alerta demais)
 }

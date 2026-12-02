@@ -68,7 +68,7 @@ export async function setWebhook(instance: string) {
 export async function setSettings(instance: string, opts: { rejectCall: boolean }) {
   return evo('POST', `/settings/set/${instance}`, {
     rejectCall: opts.rejectCall,
-    msgCall: opts.rejectCall ? 'Não atendo ligações por aqui, me manda mensagem ou áudio 🙂' : '',
+    msgCall: '', // nada de mensagem automatica na ligacao: soava grosso
     groupsIgnore: true,
     alwaysOnline: false,
     readMessages: false,
