@@ -14,6 +14,7 @@ import { searchKnowledge } from '../memory/kb.js';
 import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { conferirMaquina, maquinasDoLocal } from '../integrations/suporte.js';
+import { comprovanteDoCliente } from '../integrations/comprovante.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
 
@@ -578,7 +579,7 @@ function claraTools(ctx: ToolCtx): ToolSet {
       }),
     }),
     maquina_liberar_jogada: tool({
-      description: 'Pede à equipe para liberar a jogada (crédito na máquina) quando o sistema mostrou que o cliente pagou e a máquina não recebeu (nao_liberada), ou a equipe já combinou. Vai para aprovação: quando aprovarem, o crédito sai e o cliente recebe a mensagem. Só depois de maquina_conferir.',
+      description: 'Pede à equipe para liberar a jogada ou as fichas (crédito na máquina) quando o sistema mostrou que o cliente pagou e a máquina não recebeu (nao_liberada), ou a equipe já combinou. Vai para aprovação: quando aprovarem, o crédito sai e o cliente recebe a mensagem. Só depois de maquina_conferir E depois de o cliente mandar o print do comprovante (sem comprovante, é recusado).',
       inputSchema: z.object({
         maquina_id: z.string().min(3), valor: z.number().positive().max(100).describe('o valor que o cliente pagou'),
         comprovado: z.string().max(200).describe('o que comprova: ex. "pix 10,00 às 18:47 aprovado e sem pulso no sistema" ou "print do comprovante"'),
@@ -586,7 +587,11 @@ function claraTools(ctx: ToolCtx): ToolSet {
       execute: wrap(ctx, 'maquina_liberar_jogada', async ({ maquina_id, valor, comprovado }) => {
         const f = (ctx.thread.facts as any)?.suporte_maquina;
         if (!f || f.maquina_id !== maquina_id) return { erro: 'Confira a máquina no sistema primeiro (maquina_conferir).' };
-        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor, comprovado },
+        // regra da equipe: sem o comprovante do cliente na conversa, nada de liberar ficha/jogada
+        const comp = await comprovanteDoCliente(ctx.thread.id);
+        if (!comp) return { erro: 'O cliente ainda não mandou o comprovante. Peça agora, educado e curto: "Me envia o print do comprovante, por gentileza, que já verifico pra você." Não prometa liberar nada antes de chegar.' };
+        const comprovante = `${comp.parece ? '' : '⚠️ a imagem não parece comprovante, confira na conversa · '}${comp.descricao}`;
+        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor, comprovado, comprovante },
           'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.');
         return { ...r, instruction: 'NÃO diga que já liberou. Diga só algo como: "Já pedi pra liberar sua jogada aqui, só um instante que já te aviso."' };
       }),

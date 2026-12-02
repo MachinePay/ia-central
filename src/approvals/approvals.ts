@@ -44,7 +44,8 @@ export async function requestApproval(o: {
   const text = [
     `[Aprovação #${a.code}] ${o.agent} · ${thread.channel === 'WHATSAPP' ? 'WhatsApp' : 'Gmail'}`,
     `Cliente: ${who}`,
-    `Pedido: ${ACTION_LABEL[o.action]} — ${clip(JSON.stringify(o.payload), 300)}`,
+    `Pedido: ${ACTION_LABEL[o.action]} — ${clip(JSON.stringify({ ...o.payload, comprovante: undefined }), 300)}`,
+    ...(o.payload.comprovante ? [`🧾 Comprovante do cliente: ${clip(String(o.payload.comprovante), 350)}`] : []),
     `Contexto: ${clip(o.context, 400)}`,
     `Rascunho: "${clip(o.draftReply, 600)}"`,
     `Responda citando esta mensagem: 1 aprovar · 2 recusar · ou escreva sua versão`,
