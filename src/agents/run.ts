@@ -7,6 +7,7 @@ import { nowLabel } from '../lib/util.js';
 import { companiesText, contactProfile, isPersonalChat, toModelMessages, type ContextPack } from '../memory/context.js';
 import { knowledgeFor, ownMessagesTo, styleFor } from '../memory/style.js';
 import { toolsFor, type ToolCtx } from '../tools/index.js';
+import { ownerRulesFor } from '../owner/memory.js';
 import { fill, loadPrompt } from './prompts.js';
 
 const PROMPT_FILE: Record<Specialist, string> = { JOAO: 'joao', CLARA: 'clara', GABRIEL: 'gabriel' };
@@ -76,6 +77,7 @@ ${pack.thread.summary}` : '(conversa nova)',
     OTHER_CHANNEL: pack.otherChannel ?? '(nenhum)',
     INTERNAL_NOTE: internalNote || '(nenhuma)',
     AUDIT_RULES: await auditRules(numberOf(pack.thread.instance)),
+    OWNER_RULES: await ownerRulesFor(numberOf(pack.thread.instance)),
   };
   // ordem pensada para o cache da OpenAI: o que e fixo (regras, jeito, instrucao do agente) vem primeiro e sai
   // muito mais barato nas proximas mensagens; o que muda a cada mensagem (hora, conhecimento, contato) vai no fim

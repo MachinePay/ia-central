@@ -21,6 +21,14 @@ const PROMISES_ACTION = new RegExp(
   `|\\b${ACTION_VERBS}u?ei\\b`,
   'i',
 );
+/**
+ * Agenda/presenca: "estou sim", "posso 9:00 ou 14:00", "pode vir amanha", "fica marcado"... So a pessoa de verdade decide.
+ * Precisa de um compromisso E de um contexto de dia/hora/reuniao (pergunta de horario de pagamento nao entra).
+ */
+const AGENDA_COMMIT = /\b(posso|pode ser|consigo|estarei|vou estar|estou (sim|a[ií]|aqui|na (empresa|loja))|t[oô] (sim|a[ií]|aqui|na (empresa|loja))|te espero|pode (vir|passar)|vem (aqui|amanh)|fica(mos)? (marcad|combinad)|marcad[oa]|agendad[oa]|combinad[oa]|qual (vc|voc[eê]) prefere|melhor pra (vc|voc[eê]))/i;
+const AGENDA_CONTEXT = /(\b\d{1,2}\s?(:\d{2}|h\d{0,2}\b|horas?\b)|\b(amanh[aã]|hoje [àa] (tarde|noite)|de manh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|semana que vem|reuni[aã]o|visita|agend|marc(ar|ado|amos)|hor[aá]rio|na empresa|no escrit[oó]rio|aqui na loja|dispon[ií]vel))/i;
+export const confirmsAgenda = (t: string) => AGENDA_COMMIT.test(t) && AGENDA_CONTEXT.test(t);
+
 const SELF_AS_BOT =/\b(assistente (do|da|de|virtual)|sou (o|a|um|uma) (assistente|bot|rob[oô]|ia)|atendimento autom[aá]tico|agente virtual)\b/i;
 export const ASKS_BOT = /\b(rob[oô]|bot|\bia\b|intelig[eê]ncia artificial|chat ?gpt|autom[aá]tic|é (uma )?pessoa|é gente|é humano)\b/i;
 /** Cumprimento ou mensagem curta sem pedido ("oi", "blz", "iai dboa?"). */
@@ -120,6 +128,7 @@ export async function checkOutput(o: {
   // humano substituto: so fala de "assistente" quando o cliente perguntou se e robo
   if (!o.clientAskedBot && SELF_AS_BOT.test(o.text)) issues.push('se apresenta como assistente/robô sem o cliente perguntar: escreva em primeira pessoa como a própria pessoa, sem mencionar assistente');
   if (!o.didAction && PROMISES_ACTION.test(o.text)) issues.push('promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: "vou dar uma averiguada, so um instante"');
+  if (confirmsAgenda(o.text)) issues.push('confirma, oferece ou combina horário, dia, reunião, visita ou presença: isso só a pessoa de verdade decide. Tire TODO horário, dia e confirmação de presença e diga só que vai ver e já fala (ex.: "vou ver aqui e ja te falo"). Não ofereça nenhum horário');
   if (/\b(olhada remota|acesso remoto|remotamente|conex[aã]o remota|reinici(o|ar) remot)/i.test(o.text)) issues.push('oferece acesso/olhada remota, que você não consegue fazer: troque por "vou ver aqui e te falo"');
   if (!o.intimateAllowed && INTIMATE_RE.test(o.text)) issues.push('usa apelido ou carinho (amor, bb...) com quem você não trata assim: fale do seu jeito geral, sem apelidos');
   if (o.channel === 'WHATSAPP' && /^\s*[•\-*]\s/m.test(o.text)) issues.push('tem lista com marcadores: escreva em frases normais, como no WhatsApp');
@@ -161,7 +170,7 @@ export async function checkOutput(o: {
       );
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       const fixed = semSku(limparInvisiveis(r.text).trim());
-      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed)) continue;
+      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed)) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
       if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };
       return { text: fixed, issues, blocked: false };

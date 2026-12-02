@@ -25,6 +25,19 @@ export async function removeFact(id: number): Promise<boolean> {
   return !!(await one(`DELETE FROM app.owner_memory WHERE id = $1 RETURNING id`, [id]));
 }
 
+/**
+ * Regras que o dono ensinou ao Maestro e que valem para a IA que atende os clientes deste numero:
+ * as gravadas para o numero e as gravadas "para todos" a partir dele (ex.: o Leo ensinou no Maestro do numero dele).
+ * Antes so o Maestro lia: o Leo pedia "nunca confirme horario" e a IA do cliente nao ficava sabendo.
+ */
+export async function ownerRulesFor(instance: string): Promise<string> {
+  const rows = await q<Fact>(
+    `SELECT id, instance, fact, updated_at FROM app.owner_memory WHERE instance = $1 OR (instance IS NULL AND source = $2) ORDER BY updated_at DESC LIMIT 60`,
+    [instance, `maestro:${instance}`],
+  ).catch(() => [] as Fact[]);
+  return rows.length ? rows.map((f) => `- ${f.fact}`).join('\n') : '(nenhuma)';
+}
+
 /** Bloco que entra no prompt do Maestro. */
 export async function factsBlock(instance: string): Promise<string> {
   const facts = await listFacts(instance).catch(() => [] as Fact[]);

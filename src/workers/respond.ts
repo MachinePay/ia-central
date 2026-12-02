@@ -13,7 +13,7 @@ import { addCost, costToday, costUsd } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
 import { enqueueRespond, summarizeQueue } from '../lib/queues.js';
 import { acquireLock, keys, redis, releaseLock } from '../lib/redis.js';
-import { ASKS_BOT, checkOutput, isSmallTalk } from '../guardrails/output.js';
+import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk } from '../guardrails/output.js';
 import { INTIMATE_RE } from '../memory/persona.js';
 import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary } from '../memory/style.js';
@@ -197,6 +197,10 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     personal: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log),
     vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
   });
+  if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
+    // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
+    await notifyGabriel(`📅 ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} (número ${thread.instance}) quer marcar horário ou saber se você vai estar: "${pack.blockText.slice(0, 300)}". A IA não confirmou nada, só disse que vai ver. Responda você (ou me diga o que responder).`, thread.instance).catch(() => undefined);
+  }
   if (check.blocked) {
     await notifyGabriel(`🛑 Resposta bloqueada pelo verificador (${agent}) para ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email}: ${check.issues.join('; ')}\n\nRascunho: ${reply}`, thread.instance).catch(() => undefined);
     await saveRun(threadId, runLog(agent, result, { ...(routeLog as object), guard: check.issues }, started, 'ESCALATED', reply));
