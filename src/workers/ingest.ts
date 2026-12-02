@@ -2,7 +2,8 @@ import type { Job } from 'bullmq';
 import { handleGabrielReply } from '../approvals/approvals.js';
 import { antiLoop, getAttachment, getMessage, gmailAccounts, gmailEnabled, gmailFor, toInboundEvent } from '../channels/gmail/gmail.js';
 import { getMediaBase64 } from '../channels/whatsapp/evolution.js';
-import { parseEvolution } from '../channels/whatsapp/parse.js';
+import { extractText, parseEvolution } from '../channels/whatsapp/parse.js';
+import { markProbe } from '../sentinela/vida.js';
 import { notifyGabriel } from '../delivery.js';
 import { saveInboundIfNew } from '../domain/repo.js';
 import type { InboundEvent, MediaItem, Thread } from '../domain/types.js';
@@ -34,6 +35,9 @@ export async function ingestWorker(job: Job) {
 async function ingestWhatsapp(instance: string, data: any, owner?: string) {
   if (instanceRole(instance) === 'OFF') return;
   if (owner) await rememberOwnPhone(instance, owner).catch(() => undefined); // o "Voce" deste numero
+  // teste de vida do Sentinela (mensagem de outro numero do sistema): so marca que chegou
+  const d0 = Array.isArray(data) ? data[0] : data;
+  if (d0?.key && !d0.key.fromMe && (await markProbe(instance, extractText(d0.message)))) return;
   const p = parseEvolution(instance, data);
   if (p.kind === 'ignore' || p.kind === 'reaction') return;
   if (p.kind === 'fromMe') return handleWhatsappFromMe(instance, p, owner); // nunca responde mensagens proprias

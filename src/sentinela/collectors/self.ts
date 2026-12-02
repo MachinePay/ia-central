@@ -7,6 +7,14 @@ import { respondQueue } from '../../lib/queues.js';
 import { isBusinessHours } from '../../lib/util.js';
 import { saveObservation, upsertResource } from '../core.js';
 import { clear, raise } from '../incidents.js';
+import { vidaStatus, vidaStep } from '../vida.js';
+
+/** Outros numeros que podem mandar o teste de vida, os que estao passando no teste primeiro. */
+async function sendersFor(name: string): Promise<string[]> {
+  const others = [...instanceRoles()].filter(([n, r]) => n !== name && r !== 'OFF').map(([n]) => n);
+  const fails = await Promise.all(others.map(async (n) => (await vidaStatus(n)).fails));
+  return others.map((n, i) => ({ n, f: fails[i] })).sort((a, b) => a.f - b.f).map((x) => x.n);
+}
 
 const SILENCE_HOURS = 12;
 
@@ -57,8 +65,14 @@ export async function collectSelf() {
     // numero mudo: conectado, mas nada chega ha tempo demais para o movimento normal dele
     const mudoRapido = hours !== null && hours >= 1 && expected >= 4; // 0 quando o normal seria >= 4: chance de acaso ~2%
     const mudoLongo = (last?.usual ?? 0) >= 20 && hours !== null && hours > SILENCE_HOURS && isBusinessHours(setting('BUSINESS_HOURS'), env.TIMEZONE);
-    if (ok && (mudoRapido || mudoLongo)) {
-      const desde = new Date(last!.at!).toLocaleString('pt-BR', { timeZone: env.TIMEZONE, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    // teste de vida: outro numero manda uma mensagem marcada quando este fica quieto; 2 falhas seguidas = surdo
+    const vida = ok
+      ? await vidaStep(name, hours === null ? null : hours * 60, await sendersFor(name)).catch(() => vidaStatus(name))
+      : await vidaStatus(name);
+    const vidaFalhou = vida.fails >= 2;
+    const vidaOk = vida.fails === 0 && vida.okAt !== null && Date.now() - vida.okAt < 30 * 60_000;
+    if (ok && (mudoRapido || mudoLongo || vidaFalhou)) {
+      const desde = last?.at ? new Date(last.at).toLocaleString('pt-BR', { timeZone: env.TIMEZONE, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'nenhuma ainda';
       let acao = 'Reinicie a conexão (no painel ou mande "/reiniciar ' + label.toLowerCase() + '" aqui). Se continuar mudo, leia o QR de novo no celular.';
       if (env.WA_AUTO_RESTART && (await redis.set(`sentinela:auto-restart:${name}`, '1', 'EX', 3 * 3600, 'NX'))) {
         const r = await restartInstance(name).then(() => 'ok', (e) => String((e as Error).message ?? e).slice(0, 120));
@@ -69,13 +83,15 @@ export async function collectSelf() {
       } else if (env.WA_AUTO_RESTART) {
         acao = `Já reiniciei a conexão nas últimas 3 h e continua mudo: leia o QR de novo no celular (${label}).`;
       }
-      const h = hours! < 1 ? `${Math.round(hours! * 60)} min` : `${Math.round(hours!)} h`;
+      const h = hours === null ? '' : hours < 1 ? `${Math.round(hours * 60)} min` : `${Math.round(hours)} h`;
       await raise({
         ruleId: 'whatsapp-silent', source: 'SELF', resourceId, severity: 'CRITICAL',
-        title: `WhatsApp "${label}" mudo: nenhuma mensagem há ${h}`,
-        detail: `Última mensagem (recebida ou mandada pelo celular): ${desde}${expected ? ` · nesse horário costumam passar ~${Math.round(expected)}` : ''}. A Evolution diz "conectado", mas nada chega: clientes deste número estão sem resposta. ${acao}`,
+        title: mudoRapido || mudoLongo || !h
+          ? `WhatsApp "${label}" mudo: nenhuma mensagem${h ? ` há ${h}` : ''}`
+          : `WhatsApp "${label}" surdo: a mensagem de teste não chegou (última mensagem há ${h})`,
+        detail: `Última mensagem (recebida ou mandada pelo celular): ${desde}${expected ? ` · nesse horário costumam passar ~${Math.round(expected)}` : ''}${vidaFalhou ? ` · o teste de vida falhou ${vida.fails}x seguidas (outro número do sistema mandou mensagem e não chegou)` : ''}. A Evolution diz "conectado", mas nada chega: clientes deste número estão sem resposta. ${acao}`,
       });
-    } else if (hours !== null && hours < 0.5) {
+    } else if ((hours !== null && hours < 0.5) || vidaOk) {
       await clear('whatsapp-silent', resourceId);
     }
   }
