@@ -90,6 +90,14 @@ export async function sendText(instance: string, number: string, text: string, q
   return id;
 }
 
+/**
+ * Reacao vazia ("tirar reacao") a uma mensagem que nao existe: passa pela mesma criptografia de uma mensagem normal,
+ * mas nao aparece nada no celular. Usada no teste de vida do Sentinela.
+ */
+export async function sendInvisibleReaction(instance: string, number: string, fakeId: string) {
+  await evo('POST', `/message/sendReaction/${instance}`, { key: { remoteJid: `${number}@s.whatsapp.net`, fromMe: true, id: fakeId }, reaction: '' });
+}
+
 /** Manda um arquivo (ex.: PDF do pedido) como documento. */
 export async function sendDocument(instance: string, number: string, file: Buffer, fileName: string, caption?: string, mimetype = 'application/pdf'): Promise<string | undefined> {
   const r = await evo('POST', `/message/sendMedia/${instance}`, { number, mediatype: 'document', mimetype, fileName, caption: caption ?? '', media: file.toString('base64') });

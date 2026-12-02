@@ -135,8 +135,7 @@ async function requeueStuckOutbound() {
 
 async function queueHealth() {
   await requeueStuckOutbound();
-  const waiting = await respondQueue.getWaitingCount();
-  if (waiting > 50) await notifyGabriel(`⚠️ Fila de respostas com ${waiting} jobs esperando.`).catch(() => undefined);
+  // fila acumulando: quem avisa e o Sentinela (queue-backlog); aqui era repetido
 }
 
 /** Retencao LGPD: midia fica so a descricao; leads sem interacao em 12 meses sao anonimizados; runs perdem conteudo. */

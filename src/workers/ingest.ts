@@ -2,7 +2,7 @@ import type { Job } from 'bullmq';
 import { handleGabrielReply } from '../approvals/approvals.js';
 import { antiLoop, getAttachment, getMessage, gmailAccounts, gmailEnabled, gmailFor, toInboundEvent } from '../channels/gmail/gmail.js';
 import { getMediaBase64 } from '../channels/whatsapp/evolution.js';
-import { extractText, parseEvolution } from '../channels/whatsapp/parse.js';
+import { parseEvolution } from '../channels/whatsapp/parse.js';
 import { markProbe } from '../sentinela/vida.js';
 import { notifyGabriel } from '../delivery.js';
 import { saveInboundIfNew } from '../domain/repo.js';
@@ -37,7 +37,7 @@ async function ingestWhatsapp(instance: string, data: any, owner?: string) {
   if (owner) await rememberOwnPhone(instance, owner).catch(() => undefined); // o "Voce" deste numero
   // teste de vida do Sentinela (mensagem de outro numero do sistema): so marca que chegou
   const d0 = Array.isArray(data) ? data[0] : data;
-  if (d0?.key && !d0.key.fromMe && (await markProbe(instance, extractText(d0.message)))) return;
+  if (d0?.key && !d0.key.fromMe && (await markProbe(instance, d0.message))) return;
   const p = parseEvolution(instance, data);
   if (p.kind === 'ignore' || p.kind === 'reaction') return;
   if (p.kind === 'fromMe') return handleWhatsappFromMe(instance, p, owner); // nunca responde mensagens proprias
@@ -90,12 +90,9 @@ async function persistAndQueue(ev: InboundEvent) {
 }
 
 async function connectionChanged(instance: string, state: string) {
-  if (state === 'close' || state === 'refused') {
-    const other = approvalInstance();
-    if (other && other !== instance) {
-      await notifyGabriel(`⚠️ A sessão do WhatsApp "${instance}" caiu (${state}). Reconecte pela Evolution.`).catch(() => undefined);
-    }
-  }
+  // queda do WhatsApp: quem avisa e o Sentinela (um aviso quando cai, um quando volta). Este aviso era repetido
+  // e disparava a cada reconexao automatica de ~50 min
+  void instance; void state;
 }
 
 // ------------------------------------------------------------------ midia

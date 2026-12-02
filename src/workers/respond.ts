@@ -118,9 +118,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     await saveRun(threadId, { agent: thread.active_agent, model: '-', route: decision, toolCalls: [], inTok: 0, outTok: 0, latency: 0, outcome: 'SILENT', error: 'limite de custo' });
     return;
   }
-  if (spent >= Number(setting('DAILY_COST_LIMIT_USD')) * 0.8 && (await redis.set('cost-alert:80', '1', 'EX', 86400, 'NX'))) {
-    await notifyGabriel(`💸 Gasto de IA hoje em 80% do limite (US$ ${spent.toFixed(2)} de ${Number(setting('DAILY_COST_LIMIT_USD'))}).`).catch(() => undefined);
-  }
+  // aviso de 80% do limite: o Sentinela ja avisa de custo (previsao/orcamento); aqui era repetido
 
   // Gmail anti-loop: mais de 3 respostas do bot em 1 h sem humano -> pausa
   if (thread.channel === 'GMAIL') {
