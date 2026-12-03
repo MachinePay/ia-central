@@ -7,14 +7,6 @@ import { respondQueue } from '../../lib/queues.js';
 import { isBusinessHours } from '../../lib/util.js';
 import { saveObservation, upsertResource } from '../core.js';
 import { clear, raise } from '../incidents.js';
-import { vidaStatus, vidaStep } from '../vida.js';
-
-/** Outros numeros que podem mandar o teste de vida, os que estao passando no teste primeiro. */
-async function sendersFor(name: string): Promise<string[]> {
-  const others = [...instanceRoles()].filter(([n, r]) => n !== name && r !== 'OFF').map(([n]) => n);
-  const fails = await Promise.all(others.map(async (n) => (await vidaStatus(n)).fails));
-  return others.map((n, i) => ({ n, f: fails[i] })).sort((a, b) => a.f - b.f).map((x) => x.n);
-}
 
 const SILENCE_HOURS = 12;
 
@@ -63,15 +55,11 @@ export async function collectSelf() {
     }
 
     // numero mudo: conectado, mas nada chega ha tempo demais para o movimento normal dele
-    // so o teste de vida confirma que esta surdo: o "parado ha 1 h" sozinho dava alarme falso (suporte no almoco, 02/12)
+    // o "parado ha 1 h" dava alarme falso (suporte no almoco, 02/12): so avisa depois de 12 h parado em horario comercial
     const mudoLongo = (last?.usual ?? 0) >= 20 && hours !== null && hours > SILENCE_HOURS && isBusinessHours(setting('BUSINESS_HOURS'), env.TIMEZONE);
-    // teste de vida: outro numero manda uma mensagem marcada quando este fica quieto; 2 falhas seguidas = surdo
-    const vida = ok
-      ? await vidaStep(name, hours === null ? null : hours * 60, await sendersFor(name)).catch(() => vidaStatus(name))
-      : await vidaStatus(name);
-    const vidaFalhou = vida.fails >= 2;
-    const vidaOk = vida.fails === 0 && vida.okAt !== null && Date.now() - vida.okAt < 30 * 60_000;
-    if (ok && (vidaFalhou || mudoLongo)) {
+    // teste de vida desligado a pedido (03/12): quando o numero estava surdo, o teste caia no texto e ficava
+    // mandando mensagem no WhatsApp a cada 20-30 min. Sobra so o "parado ha horas" (mudoLongo).
+    if (ok && mudoLongo) {
       const desde = last?.at ? new Date(last.at).toLocaleString('pt-BR', { timeZone: env.TIMEZONE, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'nenhuma ainda';
       let acao = 'Reinicie a conexão (no painel ou mande "/reiniciar ' + label.toLowerCase() + '" aqui). Se continuar mudo, leia o QR de novo no celular.';
       if (env.WA_AUTO_RESTART && (await redis.set(`sentinela:auto-restart:${name}`, '1', 'EX', 3 * 3600, 'NX'))) {
@@ -86,9 +74,9 @@ export async function collectSelf() {
       await raise({
         ruleId: 'whatsapp-silent', source: 'SELF', resourceId, severity: 'CRITICAL',
         title: `WhatsApp "${label}" caiu: não está recebendo mensagens`,
-        detail: `Última mensagem (recebida ou mandada pelo celular): ${desde}${expected ? ` · nesse horário costumam passar ~${Math.round(expected)}` : ''}${vidaFalhou ? ` · o teste de vida falhou ${vida.fails}x seguidas (outro número do sistema mandou mensagem e não chegou)` : ''}. A Evolution diz "conectado", mas nada chega: clientes deste número estão sem resposta. ${acao}`,
+        detail: `Última mensagem (recebida ou mandada pelo celular): ${desde}${expected ? ` · nesse horário costumam passar ~${Math.round(expected)}` : ''}. A Evolution diz "conectado", mas nada chega: clientes deste número estão sem resposta. ${acao}`,
       });
-    } else if ((hours !== null && hours < 0.5) || vidaOk) {
+    } else if (hours !== null && hours < 0.5) {
       await clear('whatsapp-silent', resourceId);
     }
   }
