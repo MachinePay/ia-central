@@ -13,8 +13,8 @@ import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
 import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
-import { conferirMaquina, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
-import { comprovanteDoCliente, cruzarComprovante, pagamentoJaUsado } from '../integrations/comprovante.js';
+import { conferirMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
+import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
 
@@ -579,34 +579,70 @@ function claraTools(ctx: ToolCtx): ToolSet {
       }),
     }),
     maquina_liberar_jogada: tool({
-      description: 'Pede à equipe para liberar a jogada ou as fichas (crédito na máquina) quando o sistema mostrou que o cliente pagou e a máquina não recebeu (nao_liberada), ou a equipe já combinou. Vai para aprovação: quando aprovarem, o crédito sai e o cliente recebe a mensagem. Só depois de maquina_conferir E depois de o cliente mandar o print do comprovante (sem comprovante, é recusado).',
+      description: 'Libera a jogada ou as fichas (crédito na máquina). Só depois de maquina_conferir E de o cliente mandar o print do comprovante. Confere o print com o sistema: se o pagamento bate e a máquina não recebeu, LIBERA NA HORA; nos outros casos devolve o que dizer ao cliente (siga a instruction à risca). pedir_equipe=true manda para a equipe decidir (cliente insiste depois de não conferir ou depois de reiniciar a máquina).',
       inputSchema: z.object({
         maquina_id: z.string().min(3), valor: z.number().positive().max(100).describe('o valor que o cliente pagou'),
         comprovado: z.string().max(200).describe('o que comprova: ex. "pix 10,00 às 18:47 aprovado e sem pulso no sistema" ou "print do comprovante"'),
+        pedir_equipe: z.boolean().optional().describe('true só quando o cliente insiste depois de "não confere" ou a máquina continua sem jogar depois de reiniciar'),
       }),
-      execute: wrap(ctx, 'maquina_liberar_jogada', async ({ maquina_id, valor, comprovado }) => {
+      execute: wrap(ctx, 'maquina_liberar_jogada', async ({ maquina_id, valor, comprovado, pedir_equipe }) => {
         const f = (ctx.thread.facts as any)?.suporte_maquina;
         if (!f || f.maquina_id !== maquina_id) return { erro: 'Confira a máquina no sistema primeiro (maquina_conferir).' };
         // regra da equipe: sem o comprovante do cliente na conversa, nada de liberar ficha/jogada
         const comp = await comprovanteDoCliente(ctx.thread.id);
         if (!comp) return { erro: 'O cliente ainda não mandou o comprovante. Peça agora, educado e curto: "Me envia o print do comprovante, por gentileza, que já verifico pra você." Não prometa liberar nada antes de chegar.' };
-        // cruza valor e horario do print com os pagamentos da maquina no sistema (a equipe ve o resultado e decide)
-        let conferencia = '⚠️ não consegui conferir no sistema agora: confira o print na conversa';
-        let pagamento_ref: string | undefined;
+        // cruza valor e horario do print com os pagamentos da maquina no sistema
+        let x: Cruzamento | undefined;
+        let usado: string | undefined;
         try {
           const m = await maquinaPorId(maquina_id);
           if (m) {
-            const x = cruzarComprovante(comp.descricao, await pagamentosDaMaquina(m));
-            conferencia = x.linha;
-            pagamento_ref = x.ref;
-            const usado = x.ref ? await pagamentoJaUsado(maquina_id, x.ref) : undefined;
-            if (usado) conferencia += ` · ⚠️ ESTE PAGAMENTO JÁ FOI USADO na aprovação #${usado}`;
+            x = cruzarComprovante(comp.descricao, await pagamentosDaMaquina(m));
+            usado = x.ref ? await pagamentoJaUsado(maquina_id, x.ref) : undefined;
           }
-        } catch { /* sistema da maquina fora: segue com o aviso */ }
+        } catch { /* sistema da maquina fora: vai para a equipe */ }
+        const conferencia = `${x?.linha ?? '⚠️ não consegui conferir no sistema agora: confira o print na conversa'}${usado ? ` · ⚠️ ESTE PAGAMENTO JÁ FOI USADO na liberação #${usado}` : ''}`;
         const comprovante = `${conferencia} · ${comp.parece ? '' : '⚠️ a imagem não parece comprovante · '}print: ${comp.descricao}`;
-        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor, comprovado, comprovante, pagamento_ref },
+        const p = x?.pagamento;
+
+        // a IA conduz sozinha (pedido da equipe, 04/12): so vai para aprovacao o que sobrar ou quando o cliente insistir
+        if (!pedir_equipe && x && !usado) {
+          // confere e a maquina nao recebeu: libera sozinha o valor do pagamento do sistema (nunca o valor que o cliente disse)
+          if (x.resultado === 'confere' && p && p.situacao === 'nao_liberada' && p.valor > 0 && p.valor <= 100) {
+            const reply = 'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.';
+            const regId = await registrarLiberacaoAutomatica({ threadId: ctx.thread.id, agent: ctx.agent, payload: { maquina_id, maquina: f.nome, valor: p.valor, comprovado, comprovante, pagamento_ref: x.ref, automatico: true }, reply });
+            const r = await liberarJogada(maquina_id, p.valor).catch((e) => ({ ok: false, detalhe: String((e as Error).message ?? e) }));
+            if (!r.ok) await falhouLiberacaoAutomatica(regId, 'detalhe' in r ? String(r.detalhe ?? '') : '').catch(() => undefined);
+            if (r.ok) {
+              await notifyGabriel(`✅ Liberei sozinho ${f.nome}: R$ ${p.valor.toFixed(2).replace('.', ',')} (${p.forma} às ${p.hora} de ${p.data}, comprovante confere com o sistema).`, ctx.thread.instance).catch(() => undefined);
+              return { liberado: true, valor: p.valor, instruction: `JÁ LIBEROU. Diga ao cliente, curto: "${reply}"` };
+            }
+            await notifyGabriel(`⚠️ Comprovante confere, mas a máquina ${f.nome} não aceitou o crédito de R$ ${p.valor.toFixed(2).replace('.', ',')}: ${'detalhe' in r ? r.detalhe : ''}. Resolve com o cliente, por favor.`, ctx.thread.instance).catch(() => undefined);
+            return { liberado: false, instruction: 'A máquina não aceitou o crédito agora. NÃO diga que liberou. Diga: "Tentei liberar aqui, mas a máquina não respondeu agora. Já chamei a equipe pra resolver com você."' };
+          }
+          if (x.resultado === 'confere' && p?.situacao === 'liberada') {
+            return { liberado: false, instruction: `O sistema mostra que a jogada desse pagamento JÁ FOI LIBERADA (${p.hora}). Não libere de novo. Peça para desligar e ligar a máquina no botão vermelho atrás dela e testar. Se mesmo assim não jogar, chame maquina_liberar_jogada de novo com pedir_equipe=true.` };
+          }
+          if (x.resultado === 'confere' && p?.situacao === 'devolvido') {
+            return { liberado: false, instruction: 'Esse pagamento JÁ FOI DEVOLVIDO ao cliente pelo sistema. Não libere. Explique com educação que o valor já foi estornado (pode levar alguns dias para aparecer, conforme o banco).' };
+          }
+          if (x.resultado === 'confere' && p?.situacao === 'expirado') {
+            return { liberado: false, instruction: 'A máquina estava sem internet e não pegou esse pagamento: o estorno é automático (de 30 min a alguns dias, conforme o banco). Não libere. Explique e use avisar_dono para a equipe acionar o técnico.' };
+          }
+          if (x.resultado === 'so_valor') {
+            return { liberado: false, instruction: 'Não deu para ler o horário no print. Peça educado: "Consegue me mandar o print completo do comprovante, mostrando a data e a hora do pagamento?" Não prometa liberar.' };
+          }
+          if (x.resultado === 'ilegivel') {
+            return { liberado: false, instruction: 'Não deu para ler o comprovante. Peça de novo, educado: "Não consegui ler o comprovante aqui, consegue me mandar o print de novo, mais nítido, mostrando o valor, a data e a hora?" Não prometa liberar.' };
+          }
+          if (x.resultado === 'nao_confere') {
+            return { liberado: false, instruction: 'O pagamento do comprovante NÃO aparece no sistema dessa máquina (valor/dia/hora não batem). Não libere e não acuse o cliente. Diga que não localizou esse pagamento nessa máquina e confirme o local e o número da máquina e o dia do pagamento; se ele apontar outra máquina, confira de novo (maquina_conferir). Se ele insistir que está certo, chame maquina_liberar_jogada com pedir_equipe=true.' };
+          }
+        }
+        // resto (pagamento ja usado, sistema fora, ficha, insistencia do cliente): a equipe decide
+        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor: p?.valor ?? valor, comprovado, comprovante, pagamento_ref: x?.ref },
           'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.');
-        return { ...r, instruction: 'NÃO diga que já liberou. Diga só algo como: "Já pedi pra liberar sua jogada aqui, só um instante que já te aviso."' };
+        return { ...r, instruction: 'NÃO diga que já liberou. Diga só algo como: "Vou verificar com a equipe aqui e já te retorno."' };
       }),
     }),
     search_knowledge_base: tool({

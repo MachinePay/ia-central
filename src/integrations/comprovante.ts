@@ -66,6 +66,7 @@ export type Cruzamento = {
   linha: string;
   /** pagamento do sistema que bateu (para nao liberar duas vezes o mesmo pagamento) */
   ref?: string;
+  pagamento?: PagamentoSistema & { hora: string; data: string };
 };
 
 const brl = (v: number) => `R$ ${v.toFixed(2).replace('.', ',')}`;
@@ -99,6 +100,7 @@ export function cruzarComprovante(descricao: string, pagamentos: PagamentoSistem
       resultado: 'confere',
       linha: `✅ confere com o sistema: ${melhor.p.forma || 'pagamento'} ${brl(melhor.p.valor)} às ${b.hora} de ${b.data} (${sit})${alerta}`,
       ref: `${melhor.p.ts}:${melhor.p.valor}`,
+      pagamento: { ...melhor.p, hora: b.hora, data: b.data },
     };
   }
   const valorTxt = c.valores.map(brl).join(' / ');
@@ -110,6 +112,23 @@ export function cruzarComprovante(descricao: string, pagamentos: PagamentoSistem
     resultado: 'nao_confere',
     linha: `❌ NÃO confere: não achei no sistema pagamento de ${valorTxt}${horaTxt ? ` perto de ${horaTxt}` : ''}${c.datas.length ? ` em ${c.datas.join(' / ')}` : ''} nesta máquina (hoje/ontem)`,
   };
+}
+
+/** Liberacao automatica (comprovante confere): fica registrada como aprovacao ja aprovada, para o historico
+ * e para o mesmo pagamento nunca ser liberado duas vezes. */
+export async function registrarLiberacaoAutomatica(o: { threadId: string; agent: string; payload: Record<string, unknown>; reply: string }): Promise<string> {
+  // gravado ANTES de mandar o credito: se a mesma conversa (ou outra) tentar o mesmo pagamento, ja aparece como usado
+  const r = await q<{ id: string }>(
+    `INSERT INTO pending_approvals (thread_id, requested_by, action, payload, draft_reply, status, decided_at, decision_note)
+     VALUES ($1, $2, 'MACHINE_CREDIT', $3, $4, 'APPROVED', now(), 'automático: comprovante confere com o sistema') RETURNING id`,
+    [o.threadId, o.agent, JSON.stringify(o.payload), o.reply],
+  );
+  return r[0].id;
+}
+
+/** A maquina nao aceitou o credito: libera o pagamento para uma nova tentativa (pela equipe). */
+export async function falhouLiberacaoAutomatica(id: string, detalhe: string) {
+  await q(`UPDATE pending_approvals SET status = 'REJECTED', decision_note = $2 WHERE id = $1`, [id, `automático: a máquina não aceitou o crédito (${detalhe.slice(0, 200)})`]);
 }
 
 /** Esse mesmo pagamento ja foi usado em outro pedido de liberacao (nao recusado)? Devolve o codigo. */
