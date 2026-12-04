@@ -1,7 +1,7 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { requestApproval, NEUTRAL_REPLY, type ApprovalAction } from '../approvals/approvals.js';
-import { notifyGabriel, notifyInstanceOwner } from '../delivery.js';
+import { autoSendEnabled, notifyGabriel, notifyInstanceOwner } from '../delivery.js';
 import { recentMessages, saveOutbound, setThread } from '../domain/repo.js';
 import { sendText } from '../channels/whatsapp/evolution.js';
 import type { Agent, Contact, Specialist, Thread } from '../domain/types.js';
@@ -608,7 +608,8 @@ function claraTools(ctx: ToolCtx): ToolSet {
         // a IA conduz sozinha (pedido da equipe, 04/12): so vai para aprovacao o que sobrar ou quando o cliente insistir
         if (!pedir_equipe && x && !usado) {
           // confere e a maquina nao recebeu: libera sozinha o valor do pagamento do sistema (nunca o valor que o cliente disse)
-          if (x.resultado === 'confere' && p && p.situacao === 'nao_liberada' && p.valor > 0 && p.valor <= 100) {
+          // so libera sozinha se a resposta da IA sai sozinha tambem (em modo rascunho o cliente nao saberia que liberou)
+          if (x.resultado === 'confere' && p && p.situacao === 'nao_liberada' && p.valor > 0 && p.valor <= 100 && autoSendEnabled(ctx.agent, ctx.thread.channel)) {
             const reply = 'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.';
             const regId = await registrarLiberacaoAutomatica({ threadId: ctx.thread.id, agent: ctx.agent, payload: { maquina_id, maquina: f.nome, valor: p.valor, comprovado, comprovante, pagamento_ref: x.ref, automatico: true }, reply });
             const r = await liberarJogada(maquina_id, p.valor).catch((e) => ({ ok: false, detalhe: String((e as Error).message ?? e) }));
