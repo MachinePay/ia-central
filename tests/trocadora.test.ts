@@ -3,7 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../src/lib/db.js', () => ({ q: async () => [] }));
 vi.mock('../src/integrations/agarramais.js', () => ({ agarramais: async () => ({}) }));
 vi.mock('../src/integrations/agarramaisFechamento.js', () => ({ acharLojas: async () => [] }));
-const { casarVendaTrocadora } = await import('../src/integrations/trocadora.js');
+const { casarVendaTrocadora, escolherLoja } = await import('../src/integrations/trocadora.js');
+
+describe('loja pelo que o cliente disse', () => {
+  const lojas = ['Shopping Tatuapé', 'Boulevard Tatuapé', 'Shopping Aricanduva', 'Shopping Interlagos', 'Vila Olímpia'].map((nome) => ({ nome }));
+  it('acha pelo bairro, sem confundir com o Boulevard', () => {
+    expect(escolherLoja('Shopping Metrô Tatuapé', lojas).map((l) => l.nome)).toEqual(['Shopping Tatuapé']);
+    expect(escolherLoja('metro tatuape', lojas).map((l) => l.nome)).toEqual(['Shopping Tatuapé']);
+    expect(escolherLoja('Boulevard Tatuapé', lojas).map((l) => l.nome)).toEqual(['Boulevard Tatuapé']);
+    expect(escolherLoja('aricanduva', lojas).map((l) => l.nome)).toEqual(['Shopping Aricanduva']);
+    expect(escolherLoja('shopping', lojas)).toEqual([]);
+  });
+});
 const { lerComprovante, finaisDoCartao } = await import('../src/integrations/comprovante.js');
 
 // vendas reais da trocadora do Shopping Tatuape (03/12)

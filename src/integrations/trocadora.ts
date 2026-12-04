@@ -39,12 +39,31 @@ export async function reiniciarTrocadora(lojaId: string, alvo: 'maquina' | 'hopp
   );
 }
 
-/** Loja pelo que o cliente disse ("Tatuapé", "shopping Aricanduva"). Mais de uma = perguntar. */
-export async function lojasDaTrocadora(local: string) {
-  const limpo = local.replace(/\b(shopping|loja|agarra\s*mais|agarramais)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-  let achou = await acharLojas(local);
-  if (!achou.length && limpo) achou = await acharLojas(limpo);
+const normTxt = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const PALAVRAS_VAZIAS = new Set(['shopping', 'shop', 'metro', 'loja', 'agarra', 'mais', 'agarramais', 'trocadora', 'totem', 'perto', 'centro', 'plaza', 'boulevar', 'boulevard']);
+
+/**
+ * Escolhe a loja pelo que o cliente disse ("Metrô Tatuapé", "shopping Aricanduva", "Boulevard Tatuapé").
+ * Pelas palavras que importam (o bairro), nao pelo nome inteiro: "Shopping Metrô Tatuapé" nao achava a loja
+ * e a IA perguntava o shopping de novo (teste do Leo, 04/12). Boulevard so quando o cliente fala Boulevard.
+ */
+export function escolherLoja<T extends { nome: string }>(local: string, lojas: T[]): T[] {
+  const n = normTxt(local);
+  const chaves = n.split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !PALAVRAS_VAZIAS.has(w));
+  let achou = chaves.length ? lojas.filter((l) => chaves.some((c) => normTxt(l.nome).includes(c))) : [];
+  // mais de uma palavra: fica com as que tem mais palavras em comum
+  if (achou.length > 1) {
+    const pontos = (l: T) => chaves.filter((c) => normTxt(l.nome).includes(c)).length;
+    const max = Math.max(...achou.map(pontos));
+    achou = achou.filter((l) => pontos(l) === max);
+  }
+  const boulevard = (l: T) => /boulev/.test(normTxt(l.nome));
+  if (achou.length > 1) achou = /boulev/.test(n) ? achou.filter(boulevard) : achou.filter((l) => !boulevard(l));
   return achou;
+}
+
+export async function lojasDaTrocadora(local: string) {
+  return escolherLoja(local, await acharLojas());
 }
 
 // ------------------------------------------------------------------ comprovante x venda

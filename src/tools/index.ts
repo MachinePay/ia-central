@@ -650,16 +650,47 @@ function claraTools(ctx: ToolCtx): ToolSet {
       }),
     }),
     trocadora_fichas: tool({
-      description: 'Cliente pagou na TROCADORA de fichas (totem da loja) e as fichas não saíram. Precisa do local (loja) e do print do comprovante na conversa. Confere a venda na trocadora (valor, horário e final do cartão) e o estado dela, e devolve o que fazer (siga a instruction à risca).',
-      inputSchema: z.object({ local: z.string().min(2).max(120).describe('a loja/shopping que o cliente disse, ex.: "Shopping Tatuapé"') }),
-      execute: wrap(ctx, 'trocadora_fichas', async ({ local }) => {
+      description: 'Cliente comprou fichas na TROCADORA (totem da loja) e as fichas não saíram, ou a máquina engoliu a ficha comprada. Precisa do local (loja). Com o print do comprovante na conversa: confere a venda (valor, horário e final do cartão) e o estado da trocadora. Se o cliente disse que NÃO tem comprovante: chame com sem_comprovante=true e o que ele informou (valor, horário, final do cartão), sem pedir o print de novo. Siga a instruction à risca.',
+      inputSchema: z.object({
+        local: z.string().min(2).max(120).describe('a loja/shopping que o cliente disse, ex.: "Metrô Tatuapé"'),
+        problema: z.string().max(200).optional().describe('o que aconteceu, nas palavras do cliente: "as fichas não saíram", "a máquina do Stitch engoliu a ficha"'),
+        sem_comprovante: z.boolean().optional().describe('true quando o cliente disse que não tem o comprovante'),
+        valor: z.number().positive().max(500).optional().describe('valor que o cliente disse ter pago'),
+        horario: z.string().max(20).optional().describe('horário que o cliente disse, ex.: "02:49"'),
+        final_cartao: z.string().max(8).optional().describe('4 últimos dígitos do cartão que o cliente disse'),
+      }),
+      execute: wrap(ctx, 'trocadora_fichas', async ({ local, problema, sem_comprovante, valor, horario, final_cartao }) => {
         const comp = await comprovanteDoCliente(ctx.thread.id);
-        if (!comp) return { instruction: 'Peça o print do comprovante, educado e curto: "Me envia o print do comprovante, por gentileza, que já verifico pra você." Não prometa liberar nada antes de chegar.' };
+        const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
+        const oQue = problema?.trim() || 'as fichas não saíram';
+        if (!comp && !sem_comprovante) return { instruction: 'Peça o print do comprovante UMA vez, educado e curto: "Me envia o print do comprovante, por gentileza, que já verifico pra você." Se ele já disse que não tem, chame de novo com sem_comprovante=true (não peça de novo).' };
         const lojasAchadas = await lojasDaTrocadora(local);
-        if (lojasAchadas.length !== 1) {
-          return { instruction: lojasAchadas.length ? `Pergunte em qual destas lojas foi: ${lojasAchadas.map((l) => l.nome).join(', ')}.` : 'Não achei essa loja. Pergunte de novo em qual shopping fica a trocadora.' };
-        }
+        if (lojasAchadas.length > 1) return { instruction: `Pergunte uma vez só em qual destas lojas foi: ${lojasAchadas.map((l) => l.nome).join(', ')}.` };
         const loja = lojasAchadas[0];
+
+        // sem comprovante (regra da equipe, 04/12): o sistema bloqueia a liberacao; so o tecnico libera.
+        // Nao pede de novo: avisa o suporte com tudo e diz ao cliente que vai falar com o tecnico.
+        if (!comp) {
+          const hm = horario?.match(/(\d{1,2})\s*[:h]\s*(\d{2})?/);
+          const dados = { valores: valor ? [valor] : [], horas: hm ? [Number(hm[1]) * 60 + Number(hm[2] ?? 0)] : [], datas: [] as string[], finais: final_cartao ? [final_cartao.replace(/\D/g, '').slice(-4)] : [] };
+          let conferencia = 'não deu para conferir na trocadora';
+          if (loja) {
+            const uv = await ultimasVendasTrocadora(loja.id).catch(() => undefined);
+            if (uv) {
+              const c = casarVendaTrocadora(uv.vendas, dados);
+              conferencia = `${c.resultado === 'confere' ? `✅ a venda existe: ${c.linha} (${c.venda.fichas} fichas)` : c.resultado === 'nao_confere' ? `❌ ${c.linha}` : '⚠️ faltou valor ou horário para conferir'} · trocadora ${uv.status.pronta ? 'funcionando (PRONTA)' : `com problema ("${uv.status.lcd}")`}`;
+            }
+          }
+          const disse = [valor ? `R$ ${valor.toFixed(2).replace('.', ',')}` : '', horario ? `às ${horario}` : '', final_cartao ? `cartão final ${final_cartao}` : ''].filter(Boolean).join(' ');
+          if (await redis.set(`trocadora:sem-comp:${ctx.thread.id}`, '1', 'EX', 6 * 3600, 'NX')) {
+            await notifyGabriel(`🧾 Sem comprovante: ${quem} disse que pagou ${disse || '(não informou valor/horário)'} na trocadora ${loja ? `da ${loja.nome}` : `(${local})`} e ${oQue}. ${conferencia}. Sem comprovante o sistema não libera: confiram (câmeras) e liberem se for o caso.`, ctx.thread.instance).catch(() => undefined);
+          }
+          return { instruction: 'NÃO peça o comprovante de novo. Diga, gentil e curto, que sem o comprovante o sistema bloqueia a liberação, então vai falar com o técnico, que é o único que consegue liberar sem o comprovante, e que já retorna (ex.: "Sem o comprovante o sistema bloqueia a liberação por aqui 😕 Vou falar com o nosso técnico, que é quem consegue liberar nesses casos, e já te retorno!"). Não prometa que vai liberar.' };
+        }
+        if (!loja) {
+          await notifyGabriel(`⚠️ Não achei a loja "${local}" no sistema para conferir a trocadora de ${quem} (${oQue}). Confere na mão, por favor.`, ctx.thread.instance).catch(() => undefined);
+          return { instruction: 'Não pergunte a loja de novo. Diga: "Vou verificar com a equipe aqui e já te retorno."' };
+        }
         let uv: UltimasVendas;
         try { uv = await ultimasVendasTrocadora(loja.id); } catch (e) {
           await notifyGabriel(`⚠️ Não consegui ler a trocadora da ${loja.nome} para conferir o pagamento de ${ctx.contact.name ?? ctx.contact.phone} (${String((e as Error).message).slice(0, 120)}). Confere na mão, por favor.`, ctx.thread.instance).catch(() => undefined);
@@ -667,7 +698,6 @@ function claraTools(ctx: ToolCtx): ToolSet {
         }
         const dados = { ...lerComprovante(comp.descricao), finais: finaisDoCartao(comp.descricao) };
         const c = casarVendaTrocadora(uv.vendas, dados);
-        const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
         if (c.resultado === 'ilegivel') {
           return { instruction: 'Não deu para ler o comprovante. Peça de novo, educado: "Não consegui ler o comprovante aqui, consegue me mandar o print de novo, mais nítido, mostrando o valor, a data e a hora?" Não prometa liberar.' };
         }
@@ -708,7 +738,7 @@ function claraTools(ctx: ToolCtx): ToolSet {
           return { instruction: `A venda confere (${c.linha}) e a trocadora está com problema. Diga ao cliente, curto e gentil, que localizou o pagamento, que a trocadora teve um probleminha e que já estão resolvendo para liberar as ${v.fichas} fichas, e que avisa assim que sair. Não diga que já liberou.` };
         }
         // trocadora funcionando: nao libera; a equipe olha as cameras
-        await notifyGabriel(`🎥 Olhem as câmeras: ${quem} disse que pagou ${c.linha} na trocadora da ${loja.nome} e que as fichas (${v.fichas}) não saíram. A venda existe e a trocadora está funcionando ("${uv.status.lcd}"). Se confirmarem que não saiu, liberem as fichas.`, ctx.thread.instance).catch(() => undefined);
+        await notifyGabriel(`🎥 Olhem as câmeras: ${quem} disse que pagou ${c.linha} na trocadora da ${loja.nome} (${v.fichas} fichas) e ${oQue}. A venda existe e a trocadora está funcionando ("${uv.status.lcd}"). Se confirmarem que não saiu, liberem as fichas.`, ctx.thread.instance).catch(() => undefined);
         return { instruction: 'Não libere. Diga, gentil e curto, que vai falar com o técnico para conseguir liberar as fichas e que já retorna (ex.: "Vou falar com o nosso técnico aqui pra conseguir liberar pra você, só um instante que já te retorno"). Não diga que a trocadora está funcionando nem que vão olhar câmeras.' };
       }),
     }),

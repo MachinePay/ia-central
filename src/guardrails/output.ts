@@ -27,7 +27,11 @@ const PROMISES_ACTION = new RegExp(
  */
 const AGENDA_COMMIT = /\b(posso|pode ser|consigo|estarei|vou estar|estou (sim|a[ií]|aqui|na (empresa|loja))|t[oô] (sim|a[ií]|aqui|na (empresa|loja))|te espero|pode (vir|passar)|vem (aqui|amanh)|fica(mos)? (marcad|combinad)|marcad[oa]|agendad[oa]|combinad[oa]|qual (vc|voc[eê]) prefere|melhor pra (vc|voc[eê]))/i;
 const AGENDA_CONTEXT = /(\b\d{1,2}\s?(:\d{2}|h\d{0,2}\b|horas?\b)|\b(amanh[aã]|hoje [àa] (tarde|noite)|de manh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|semana que vem|reuni[aã]o|visita|agend|marc(ar|ado|amos)|hor[aá]rio|na empresa|no escrit[oó]rio|aqui na loja|dispon[ií]vel))/i;
-export const confirmsAgenda = (t: string) => AGENDA_COMMIT.test(t) && AGENDA_CONTEXT.test(t);
+// frases sobre um pagamento ja feito ("pagou R$ 6 as 02:49", "nao consigo liberar sem o comprovante") nao sao agenda:
+// no suporte elas viravam alarme falso e a resposta era reescrita (teste do Leo, 04/12)
+const PAGAMENTO = /comprovante|pagamento|pagou|paguei|pago\b|pix|cart[aã]o|d[eé]bito|cr[eé]dito|ficha|R\$|liberar|libera[cç][aã]o|trocadora|totem|extrato/i;
+const semPagamento = (t: string) => t.split(/(?<=[.!?\n])\s*/).filter((s) => !PAGAMENTO.test(s)).join(' ');
+export const confirmsAgenda = (t: string) => { const s = semPagamento(t); return AGENDA_COMMIT.test(s) && AGENDA_CONTEXT.test(s); };
 
 const SELF_AS_BOT =/\b(assistente (do|da|de|virtual)|sou (o|a|um|uma) (assistente|bot|rob[oô]|ia)|atendimento autom[aá]tico|agente virtual)\b/i;
 export const ASKS_BOT = /\b(rob[oô]|bot|\bia\b|intelig[eê]ncia artificial|chat ?gpt|autom[aá]tic|é (uma )?pessoa|é gente|é humano)\b/i;
