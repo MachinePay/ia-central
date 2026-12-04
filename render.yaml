@@ -164,6 +164,9 @@ services:
     runtime: docker
     dockerfilePath: ./deploy/evolution/Dockerfile
     dockerContext: ./deploy/evolution
+    # NUNCA publica sozinha (03/12): cada push na main reiniciava todos os WhatsApps (e derrubou o Leo).
+    # Para atualizar a Evolution: Manual Deploy no painel da Render, num horario calmo.
+    autoDeploy: false
     buildFilter:
       paths:
         - deploy/evolution/**
