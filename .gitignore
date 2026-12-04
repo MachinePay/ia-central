@@ -5,7 +5,7 @@ dist/
 .env.*
 !.env.example
 .ver-execucao.txt
-workflows/
+/workflows/
 web/node_modules/
 web/dist/
 web/.env.local

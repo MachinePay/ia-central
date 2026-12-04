@@ -113,6 +113,7 @@ services:
     region: virginia
     healthCheckPath: /health
     preDeployCommand: node dist/src/scripts/migrar.js
+    autoDeployTrigger: checksPass   # so publica quando a checagem do GitHub (testes.yml) passa
     buildFilter:
       paths: [src/**, db/**, package.json, package-lock.json, Dockerfile]
     envVars:
@@ -140,6 +141,7 @@ services:
     dockerCommand: node dist/src/workers/index.js
     plan: 0.5c-512mb
     region: virginia
+    autoDeployTrigger: checksPass   # so publica quando a checagem do GitHub (testes.yml) passa
     buildFilter:
       paths: [src/**, db/**, package.json, package-lock.json, Dockerfile]
     envVars:
