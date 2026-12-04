@@ -3,7 +3,7 @@
  * (sem rede e sem IA: so as regras de codigo que seguram esses erros)
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 
 process.env.NUMBER_RULES = JSON.stringify({
   joao: { reply: 'all', auto: true, horario: { ativo: true, inicio: '18:00', fim: '07:30' } },
