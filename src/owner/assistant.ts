@@ -491,6 +491,73 @@ Ele pode pedir direto e já confirmado ("manda 5 reais na máquina 123, pode man
     }),
 
     // ------------------------------------------------------------ extrato em PDF, fechamento e desfazer (MachinePay e Machine Coin)
+    // ------------------------------------------------------------ trocadoras de ficha (Blynk, pelo sistema da AgarraMais)
+    trocadora: tool({
+      description: `Trocadoras de ficha das lojas AgarraMais (o app do Blynk). acao:
+- estado: se está funcionando (display "PRONTA: Aguardando Venda") ou travada, online, nível do hopper. loja vazia ou "todas" = todas as trocadoras.
+- vendas: as últimas vendas (data, hora, débito/crédito/Pix, valor, final do cartão, quantas fichas). Dá para filtrar por valor, horário ou final do cartão.
+- reiniciar: reinicia como no app (cadeado + segura "Reiniciar Máquina"; alvo maquina, hopper ou noteiro). Leva uns 3 minutos; o resultado chega numa mensagem depois.
+- liberar: libera fichas (quantidade) na trocadora.
+reiniciar e liberar são ações físicas: confirme em uma linha (loja e o que vai fazer) e só chame com confirmado=true depois do sim. Se ele mandou direto ("reinicia a trocadora do Interlagos", "libera 10 fichas no Tatuapé"), já é confirmado=true.`,
+      inputSchema: z.object({
+        acao: z.enum(['estado', 'vendas', 'reiniciar', 'liberar']),
+        loja: z.string().max(120).optional().describe('a loja/shopping, ex.: "Tatuapé", "Boulevard Tatuapé"; vazio = todas (só para estado)'),
+        alvo: z.enum(['maquina', 'hopper', 'noteiro']).optional(),
+        quantidade: z.number().int().positive().max(66).optional().describe('fichas a liberar'),
+        motivo: z.string().max(300).optional(),
+        valor: z.number().positive().optional(), horario: z.string().max(10).optional(), final_cartao: z.string().max(8).optional(),
+        confirmado: z.boolean().default(false),
+      }),
+      execute: async ({ acao, loja, alvo, quantidade, motivo, valor, horario, final_cartao, confirmado }) => {
+        const { acharLojas } = await import('../integrations/agarramaisFechamento.js');
+        const trc = await import('../integrations/trocadora.js');
+        const todasLojas = await acharLojas();
+        if (acao === 'estado' && (!loja || /^(todas|tudo)$/i.test(loja.trim()))) {
+          const { agarramais } = await import('../integrations/agarramais.js');
+          const devs = await agarramais<Array<{ id: number; nome: string; status: string; loja?: { id: string; nome: string } }>>('/blynk/dispositivos');
+          const linhas = await Promise.all(devs.map(async (d) => {
+            if (!d.loja) return `${d.nome}: ${d.status} (sem loja vinculada)`;
+            const r = await agarramais<any>(`/blynk/lojas/${d.loja.id}/resumo`).catch(() => undefined);
+            const lcd = String(r?.agora?.status ?? '');
+            const ok = d.status === 'ONLINE' && /PRONTA/i.test(lcd);
+            return `${ok ? '✅' : '⚠️'} ${d.loja.nome}: ${d.status === 'ONLINE' ? `"${lcd || 'sem leitura'}"` : d.status} · hopper ${r?.agora?.hopperNivelPercentual ?? '?'}%`;
+          }));
+          return { trocadoras: linhas };
+        }
+        const achou = trc.escolherLoja(loja ?? '', todasLojas);
+        if (!achou.length) return { erro: `Não achei a loja "${loja ?? ''}". Lojas: ${todasLojas.map((l) => l.nome).join(', ')}` };
+        if (achou.length > 1) return { varias: achou.map((l) => l.nome), pedir: 'Pergunte qual delas.' };
+        const l = achou[0];
+        if (acao === 'estado' || acao === 'vendas') {
+          const uv = await trc.ultimasVendasTrocadora(l.id);
+          const estado = `${uv.status.pronta ? '✅ funcionando' : '⚠️ com problema'} · display "${uv.status.lcd}" · ${uv.trocadora.status ?? ''} · hopper ${uv.status.hopperNivelPercentual ?? '?'}%`;
+          if (acao === 'estado') return { loja: l.nome, estado };
+          const hm = horario?.match(/(\d{1,2})\s*[:h]\s*(\d{2})?/);
+          const alvoMin = hm ? Number(hm[1]) * 60 + Number(hm[2] ?? 0) : undefined;
+          const fin = final_cartao?.replace(/\D/g, '').slice(-4);
+          const vendas = uv.vendas.filter((v) => (!valor || Math.abs(v.valor - valor) < 0.01) && (!fin || v.final.endsWith(fin))
+            && (alvoMin === undefined || Math.abs(Number(v.hora.slice(0, 2)) * 60 + Number(v.hora.slice(3, 5)) - alvoMin) <= 15));
+          return { loja: l.nome, estado, vendas: vendas.slice(-20).map((v) => `${v.dia} ${v.hora} · ${v.tipo} ${brl(v.valor)} · ${v.meio === 'cartao' ? `cartão final ${v.final}` : `Pix ${v.final}`} · ${v.fichas} fichas`), total_listado: uv.vendas.length };
+        }
+        if (acao === 'liberar') {
+          if (!quantidade) return { pedir: 'Pergunte quantas fichas.' };
+          if (!confirmado) return { confirmar: `Confirma liberar ${quantidade} ficha(s) na trocadora da ${l.nome}?` };
+          const r = await trc.liberarFichasTrocadora(l.id, quantidade, motivo || `Maestro (${personaFor(here).name || 'dono'})`);
+          return r.ok ? { ok: done(`liberei ${quantidade} ficha(s) na trocadora da ${l.nome}${r.confirmado === false ? ' (a trocadora ainda não confirmou no contador)' : ''}`) } : { erro: 'a trocadora não confirmou a liberação' };
+        }
+        // reiniciar: ~3 min; responde ja e manda o resultado depois
+        const qual = alvo ?? 'maquina';
+        if (!confirmado) return { confirmar: `Confirma reiniciar ${qual === 'maquina' ? 'a máquina' : `o ${qual}`} da trocadora da ${l.nome}? (fica uns 3 minutos fora)` };
+        const dest = where;
+        void trc.reiniciarTrocadora(l.id, qual, motivo || `Maestro (${personaFor(here).name || 'dono'})`)
+          .then((r) => (r.voltouPronta ? `✅ Trocadora da ${l.nome} reiniciada e de volta: "${r.depois.lcd}".` : `⚠️ Reiniciei a trocadora da ${l.nome}, mas ela não voltou para PRONTA (display: "${r.depois?.lcd ?? '?'}"). Precisa de alguém na loja.`))
+          .catch((e) => `⚠️ Não consegui reiniciar a trocadora da ${l.nome}: ${String((e as Error).message).slice(0, 150)}`)
+          .then((txt) => (dest ? sendText(dest.instance, dest.to, txt).then(() => undefined) : undefined))
+          .catch(() => undefined);
+        return { ok: done(`reiniciando ${qual === 'maquina' ? 'a máquina' : `o ${qual}`} da trocadora da ${l.nome} (uns 3 minutos; aviso aqui quando voltar)`) };
+      },
+    }),
+
     maquina_extrato_pdf: tool({
       description: 'Gera o PDF do extrato de uma máquina da MachinePay ou Machine Coin (igual à impressão do painel) e manda aqui no WhatsApp. desde/ate = AAAA-MM-DD (padrão: últimos 30 dias até agora; "novembro inteiro" = desde 2026-11-01, ate 2026-11-30).',
       inputSchema: z.object({ busca: z.string().min(1), plataforma: z.enum(['machinepay', 'machinecoin']).optional(), desde: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }),

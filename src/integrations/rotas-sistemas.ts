@@ -419,6 +419,8 @@ export const ROTAS_SISTEMAS: Record<string, Array<[string, string, string]>> = {
     ["GET", "/blynk/lojas/:lojaId/resumo", "Valores da trocadora da loja no Blynk: agora (dia/mês/ano em R$: cartaoPix, dinheiro, total; crédito; hopper) e, com ?mes=AAAA-MM, o fechamento do mês (cartão/pix e dinheiro) para o Registrar Dinheiro"],
     ["GET", "/blynk/lojas/:lojaId/pinos", "Todos os pinos virtuais da trocadora (diagnóstico)"],
     ["PUT", "/blynk/lojas/:lojaId/trocadora", "Vincula a loja a uma trocadora do Blynk: { deviceId } (null desvincula)"],
+    ["GET", "/blynk/lojas/:lojaId/ultimas-vendas", "Últimas vendas da trocadora (igual 'i > Fat > Últimas Vendas' do app): data, hora, DEB/CRE/PIX, valor, final do cartão, fichas; mais o estado (PRONTA = funcionando). Prefira a ferramenta trocadora"],
+    ["POST", "/blynk/lojas/:lojaId/reiniciar", "Reinicia a trocadora como no app (cadeado + segura Reiniciar): { alvo: maquina|hopper|noteiro, motivo }; leva ~3 min. Prefira a ferramenta trocadora (ela avisa quando voltar). Ação física: só depois do sim"],
     ["POST", "/blynk/lojas/:lojaId/liberar-fichas", "Libera fichas na trocadora da loja (crédito remoto do Blynk): { quantidade (fichas), motivo }; o sistema converte pelo preço da ficha da trocadora (até R$ 200 por envio). Ação física na máquina: só depois do sim"],
     ["GET", "/correios/pedidos", ""],
     ["GET", "/correios/pedidos/:id", ""],
