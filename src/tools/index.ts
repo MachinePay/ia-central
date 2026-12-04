@@ -13,8 +13,8 @@ import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
 import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
-import { conferirMaquina, maquinasDoLocal } from '../integrations/suporte.js';
-import { comprovanteDoCliente } from '../integrations/comprovante.js';
+import { conferirMaquina, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
+import { comprovanteDoCliente, cruzarComprovante, pagamentoJaUsado } from '../integrations/comprovante.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
 
@@ -590,8 +590,21 @@ function claraTools(ctx: ToolCtx): ToolSet {
         // regra da equipe: sem o comprovante do cliente na conversa, nada de liberar ficha/jogada
         const comp = await comprovanteDoCliente(ctx.thread.id);
         if (!comp) return { erro: 'O cliente ainda não mandou o comprovante. Peça agora, educado e curto: "Me envia o print do comprovante, por gentileza, que já verifico pra você." Não prometa liberar nada antes de chegar.' };
-        const comprovante = `${comp.parece ? '' : '⚠️ a imagem não parece comprovante, confira na conversa · '}${comp.descricao}`;
-        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor, comprovado, comprovante },
+        // cruza valor e horario do print com os pagamentos da maquina no sistema (a equipe ve o resultado e decide)
+        let conferencia = '⚠️ não consegui conferir no sistema agora: confira o print na conversa';
+        let pagamento_ref: string | undefined;
+        try {
+          const m = await maquinaPorId(maquina_id);
+          if (m) {
+            const x = cruzarComprovante(comp.descricao, await pagamentosDaMaquina(m));
+            conferencia = x.linha;
+            pagamento_ref = x.ref;
+            const usado = x.ref ? await pagamentoJaUsado(maquina_id, x.ref) : undefined;
+            if (usado) conferencia += ` · ⚠️ ESTE PAGAMENTO JÁ FOI USADO na aprovação #${usado}`;
+          }
+        } catch { /* sistema da maquina fora: segue com o aviso */ }
+        const comprovante = `${conferencia} · ${comp.parece ? '' : '⚠️ a imagem não parece comprovante · '}print: ${comp.descricao}`;
+        const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor, comprovado, comprovante, pagamento_ref },
           'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.');
         return { ...r, instruction: 'NÃO diga que já liberou. Diga só algo como: "Já pedi pra liberar sua jogada aqui, só um instante que já te aviso."' };
       }),
