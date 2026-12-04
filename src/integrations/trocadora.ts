@@ -33,8 +33,9 @@ export async function liberarFichasTrocadora(lojaId: string, quantidade: number,
 }
 
 export async function reiniciarTrocadora(lojaId: string, alvo: 'maquina' | 'hopper' | 'noteiro', motivo: string) {
-  return agarramais<{ ok: boolean; voltouPronta: boolean; depois: { lcd: string } }>(
-    `/blynk/lojas/${encodeURIComponent(lojaId)}/reiniciar`, { method: 'POST', body: { alvo, motivo } },
+  // segura o botao, espera "REINICIANDO" e depois "PRONTA" (ate 2 min)
+  return agarramais<{ ok: boolean; voltouPronta: boolean; viuReiniciando: boolean; depois: { lcd: string } }>(
+    `/blynk/lojas/${encodeURIComponent(lojaId)}/reiniciar`, { method: 'POST', body: { alvo, motivo }, timeoutMs: 180_000 },
   );
 }
 

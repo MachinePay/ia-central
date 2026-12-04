@@ -15,7 +15,7 @@ import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, conta
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { conferirMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
 import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, finaisDoCartao, lerComprovante, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
-import { casarVendaTrocadora, lojasDaTrocadora, ultimasVendasTrocadora, type UltimasVendas } from '../integrations/trocadora.js';
+import { casarVendaTrocadora, liberarFichasTrocadora, lojasDaTrocadora, reiniciarTrocadora, ultimasVendasTrocadora, type UltimasVendas } from '../integrations/trocadora.js';
 import { redis } from '../lib/redis.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
@@ -681,8 +681,21 @@ function claraTools(ctx: ToolCtx): ToolSet {
           return { instruction: 'Essa venda já foi tratada antes. Não libere de novo. Diga: "Vou verificar com a equipe aqui e já te retorno."' };
         }
         if (!uv.status.pronta) {
-          // trocadora com problema: reinicia e libera. Enquanto o processo de reiniciar nao estiver definido pela equipe,
-          // quem faz e a equipe (aviso no numero do suporte)
+          // trocadora com problema: reinicia (cadeado + segura "Reiniciar Maquina") e libera as fichas.
+          // So sozinha se a resposta da IA tambem sai sozinha (senao o cliente nao fica sabendo): o resto vai para a equipe
+          if (autoSendEnabled(ctx.agent, ctx.thread.channel) && uv.status.online && v.fichas > 0) {
+            const motivo = `Suporte IA: ${quem} pagou ${c.linha} e as fichas não saíram (trocadora "${uv.status.lcd}")`;
+            const re = await reiniciarTrocadora(loja.id, 'maquina', motivo).catch((e) => ({ ok: false, voltouPronta: false, erro: String((e as Error).message) }));
+            if (re.voltouPronta) {
+              const lib = await liberarFichasTrocadora(loja.id, v.fichas, motivo).catch((e) => ({ ok: false, erro: String((e as Error).message) }));
+              if (lib.ok) {
+                await notifyGabriel(`✅ Trocadora da ${loja.nome} estava com problema: reiniciei e liberei ${v.fichas} ficha(s) para ${quem} (${c.linha}).`, ctx.thread.instance).catch(() => undefined);
+                return { liberado: true, instruction: `JÁ LIBEROU. Diga ao cliente, curto e gentil: "Prontinho! A trocadora teve um probleminha, já reiniciei e liberei as suas ${v.fichas} fichas. Pode pegar lá, qualquer coisa me avisa!"` };
+              }
+            }
+            await notifyGabriel(`🔧 Trocadora da ${loja.nome} com problema (display: "${uv.status.lcd}"). Tentei reiniciar e liberar ${v.fichas} ficha(s) para ${quem} (${c.linha}), mas não deu certo${'erro' in re && re.erro ? ` (${re.erro.slice(0, 120)})` : re.voltouPronta ? ' na liberação' : ': ela não voltou para PRONTA'}. Resolvam com o cliente, por favor.`, ctx.thread.instance).catch(() => undefined);
+            return { liberado: false, instruction: 'Não deu para liberar agora. Diga, gentil: "Localizei seu pagamento, mas a trocadora está com um probleminha. Já chamei a equipe pra liberar suas fichas e te aviso assim que sair." Não diga que liberou.' };
+          }
           await notifyGabriel(`🔧 Trocadora da ${loja.nome} com problema (display: "${uv.status.lcd || uv.trocadora.status || 'sem resposta'}"). ${quem} pagou ${c.linha} — a venda confere. Reinicie a trocadora e libere ${v.fichas} ficha(s) para o cliente.`, ctx.thread.instance).catch(() => undefined);
           return { instruction: `A venda confere (${c.linha}) e a trocadora está com problema. Diga ao cliente, curto e gentil, que localizou o pagamento, que a trocadora teve um probleminha e que já estão resolvendo para liberar as ${v.fichas} fichas, e que avisa assim que sair. Não diga que já liberou.` };
         }

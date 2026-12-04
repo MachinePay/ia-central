@@ -20,11 +20,11 @@ async function login(): Promise<string> {
   return j.token;
 }
 
-export async function agarramais<T = any>(path: string, init?: { method: string; body?: unknown }): Promise<T> {
+export async function agarramais<T = any>(path: string, init?: { method: string; body?: unknown; timeoutMs?: number }): Promise<T> {
   if (!agarramaisLigada()) throw new Error('AgarraMais não configurada (falta AGARRAMAIS_API_KEY no Render)');
   if (CHAVE()) {
     const r = await fetch(`${BASE()}${path}`, {
-      method: init?.method ?? 'GET', signal: AbortSignal.timeout(60_000),
+      method: init?.method ?? 'GET', signal: AbortSignal.timeout(init?.timeoutMs ?? 60_000),
       headers: { 'x-api-key': CHAVE(), ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
