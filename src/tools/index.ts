@@ -14,7 +14,9 @@ import { searchKnowledge } from '../memory/kb.js';
 import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { conferirMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
-import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
+import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, finaisDoCartao, lerComprovante, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
+import { casarVendaTrocadora, lojasDaTrocadora, ultimasVendasTrocadora, type UltimasVendas } from '../integrations/trocadora.js';
+import { redis } from '../lib/redis.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
 
@@ -644,6 +646,49 @@ function claraTools(ctx: ToolCtx): ToolSet {
         const r = await approval(ctx, 'MACHINE_CREDIT', { maquina_id, maquina: f.nome, valor: p?.valor ?? valor, comprovado, comprovante, pagamento_ref: x?.ref },
           'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.');
         return { ...r, instruction: 'NÃO diga que já liberou. Diga só algo como: "Vou verificar com a equipe aqui e já te retorno."' };
+      }),
+    }),
+    trocadora_fichas: tool({
+      description: 'Cliente pagou na TROCADORA de fichas (totem da loja) e as fichas não saíram. Precisa do local (loja) e do print do comprovante na conversa. Confere a venda na trocadora (valor, horário e final do cartão) e o estado dela, e devolve o que fazer (siga a instruction à risca).',
+      inputSchema: z.object({ local: z.string().min(2).max(120).describe('a loja/shopping que o cliente disse, ex.: "Shopping Tatuapé"') }),
+      execute: wrap(ctx, 'trocadora_fichas', async ({ local }) => {
+        const comp = await comprovanteDoCliente(ctx.thread.id);
+        if (!comp) return { instruction: 'Peça o print do comprovante, educado e curto: "Me envia o print do comprovante, por gentileza, que já verifico pra você." Não prometa liberar nada antes de chegar.' };
+        const lojasAchadas = await lojasDaTrocadora(local);
+        if (lojasAchadas.length !== 1) {
+          return { instruction: lojasAchadas.length ? `Pergunte em qual destas lojas foi: ${lojasAchadas.map((l) => l.nome).join(', ')}.` : 'Não achei essa loja. Pergunte de novo em qual shopping fica a trocadora.' };
+        }
+        const loja = lojasAchadas[0];
+        let uv: UltimasVendas;
+        try { uv = await ultimasVendasTrocadora(loja.id); } catch (e) {
+          await notifyGabriel(`⚠️ Não consegui ler a trocadora da ${loja.nome} para conferir o pagamento de ${ctx.contact.name ?? ctx.contact.phone} (${String((e as Error).message).slice(0, 120)}). Confere na mão, por favor.`, ctx.thread.instance).catch(() => undefined);
+          return { instruction: 'Não deu para consultar a trocadora agora. Diga: "Vou verificar com a equipe aqui e já te retorno." Não prometa liberar.' };
+        }
+        const dados = { ...lerComprovante(comp.descricao), finais: finaisDoCartao(comp.descricao) };
+        const c = casarVendaTrocadora(uv.vendas, dados);
+        const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
+        if (c.resultado === 'ilegivel') {
+          return { instruction: 'Não deu para ler o comprovante. Peça de novo, educado: "Não consegui ler o comprovante aqui, consegue me mandar o print de novo, mais nítido, mostrando o valor, a data e a hora?" Não prometa liberar.' };
+        }
+        if (c.resultado === 'nao_confere') {
+          return { instruction: `O pagamento NÃO aparece nas vendas da trocadora da ${loja.nome} (${c.linha}). Não libere e não acuse o cliente. Diga que não localizou esse pagamento nessa trocadora e confirme a loja e o dia/horário do pagamento; se ele apontar outra loja, chame trocadora_fichas de novo com ela.` };
+        }
+        const v = c.venda;
+        // mesma venda nunca e tratada duas vezes (nem libera de novo, nem repete o aviso das cameras)
+        const chave = `trocadora:venda:${loja.id}:${v.quando}:${v.valor}`;
+        const primeira = await redis.set(chave, ctx.thread.id, 'EX', 7 * 86400, 'NX');
+        if (!primeira) {
+          return { instruction: 'Essa venda já foi tratada antes. Não libere de novo. Diga: "Vou verificar com a equipe aqui e já te retorno."' };
+        }
+        if (!uv.status.pronta) {
+          // trocadora com problema: reinicia e libera. Enquanto o processo de reiniciar nao estiver definido pela equipe,
+          // quem faz e a equipe (aviso no numero do suporte)
+          await notifyGabriel(`🔧 Trocadora da ${loja.nome} com problema (display: "${uv.status.lcd || uv.trocadora.status || 'sem resposta'}"). ${quem} pagou ${c.linha} — a venda confere. Reinicie a trocadora e libere ${v.fichas} ficha(s) para o cliente.`, ctx.thread.instance).catch(() => undefined);
+          return { instruction: `A venda confere (${c.linha}) e a trocadora está com problema. Diga ao cliente, curto e gentil, que localizou o pagamento, que a trocadora teve um probleminha e que já estão resolvendo para liberar as ${v.fichas} fichas, e que avisa assim que sair. Não diga que já liberou.` };
+        }
+        // trocadora funcionando: nao libera; a equipe olha as cameras
+        await notifyGabriel(`🎥 Olhem as câmeras: ${quem} disse que pagou ${c.linha} na trocadora da ${loja.nome} e que as fichas (${v.fichas}) não saíram. A venda existe e a trocadora está funcionando ("${uv.status.lcd}"). Se confirmarem que não saiu, liberem as fichas.`, ctx.thread.instance).catch(() => undefined);
+        return { instruction: 'Não libere. Diga, gentil e curto, que vai falar com o técnico para conseguir liberar as fichas e que já retorna (ex.: "Vou falar com o nosso técnico aqui pra conseguir liberar pra você, só um instante que já te retorno"). Não diga que a trocadora está funcionando nem que vão olhar câmeras.' };
       }),
     }),
     search_knowledge_base: tool({

@@ -42,6 +42,12 @@ export async function comprovanteDoCliente(threadId: string): Promise<Comprovant
 const MESES: Record<string, number> = { jan: 1, fev: 2, mar: 3, abr: 4, mai: 5, jun: 6, jul: 7, ago: 8, set: 9, out: 10, nov: 11, dez: 12 };
 const dm = (d: number, m: number) => `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
 
+/** 4 ultimos digitos do cartao escritos no comprovante ("**** 1234", "final 1234", "terminado em 1234", "xxxx1234"). */
+export function finaisDoCartao(texto: string): string[] {
+  const r = [...texto.matchAll(/(?:\*{2,}|•{2,}|x{2,}|final(?:\s+do\s+cart[aã]o)?|terminad[oa]\s+em|cart[aã]o\s*:?)\s*:?\s*(\d{4})\b/gi)].map((m) => m[1]);
+  return [...new Set(r)];
+}
+
 /** Valores (R$), horarios (minutos do dia) e datas (DD/MM) escritos na descricao do comprovante. */
 export function lerComprovante(texto: string): { valores: number[]; horas: number[]; datas: string[] } {
   const valores = [...texto.matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/gi)]
