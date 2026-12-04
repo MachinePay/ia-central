@@ -1,7 +1,8 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { requestApproval, NEUTRAL_REPLY, type ApprovalAction } from '../approvals/approvals.js';
-import { autoSendEnabled, notifyGabriel, notifyInstanceOwner } from '../delivery.js';
+import { deliver, iaRespondeSozinha, notifyGabriel, notifyInstanceOwner } from '../delivery.js';
+import { logger } from '../lib/logger.js';
 import { recentMessages, saveOutbound, setThread } from '../domain/repo.js';
 import { sendText } from '../channels/whatsapp/evolution.js';
 import type { Agent, Contact, Specialist, Thread } from '../domain/types.js';
@@ -611,7 +612,7 @@ function claraTools(ctx: ToolCtx): ToolSet {
         if (!pedir_equipe && x && !usado) {
           // confere e a maquina nao recebeu: libera sozinha o valor do pagamento do sistema (nunca o valor que o cliente disse)
           // so libera sozinha se a resposta da IA sai sozinha tambem (em modo rascunho o cliente nao saberia que liberou)
-          if (x.resultado === 'confere' && p && p.situacao === 'nao_liberada' && p.valor > 0 && p.valor <= 100 && autoSendEnabled(ctx.agent, ctx.thread.channel)) {
+          if (x.resultado === 'confere' && p && p.situacao === 'nao_liberada' && p.valor > 0 && p.valor <= 100 && (await iaRespondeSozinha(ctx.thread, ctx.agent))) {
             const reply = 'Prontinho, liberei a jogada aí na máquina. Pode jogar! Se o crédito não aparecer ou a máquina travar, desliga e liga de novo no botão vermelho atrás dela e me avisa.';
             const regId = await registrarLiberacaoAutomatica({ threadId: ctx.thread.id, agent: ctx.agent, payload: { maquina_id, maquina: f.nome, valor: p.valor, comprovado, comprovante, pagamento_ref: x.ref, automatico: true }, reply });
             const r = await liberarJogada(maquina_id, p.valor).catch((e) => ({ ok: false, detalhe: String((e as Error).message ?? e) }));
@@ -683,18 +684,25 @@ function claraTools(ctx: ToolCtx): ToolSet {
         if (!uv.status.pronta) {
           // trocadora com problema: reinicia (cadeado + segura "Reiniciar Maquina") e libera as fichas.
           // So sozinha se a resposta da IA tambem sai sozinha (senao o cliente nao fica sabendo): o resto vai para a equipe
-          if (autoSendEnabled(ctx.agent, ctx.thread.channel) && uv.status.online && v.fichas > 0) {
+          if (uv.status.online && v.fichas > 0 && (await iaRespondeSozinha(ctx.thread, ctx.agent))) {
+            // o reinicio leva ~3 min (testado no Tatuape em 04/12): responde ja e termina por tras
             const motivo = `Suporte IA: ${quem} pagou ${c.linha} e as fichas não saíram (trocadora "${uv.status.lcd}")`;
-            const re = await reiniciarTrocadora(loja.id, 'maquina', motivo).catch((e) => ({ ok: false, voltouPronta: false, erro: String((e as Error).message) }));
-            if (re.voltouPronta) {
-              const lib = await liberarFichasTrocadora(loja.id, v.fichas, motivo).catch((e) => ({ ok: false, erro: String((e as Error).message) }));
-              if (lib.ok) {
-                await notifyGabriel(`✅ Trocadora da ${loja.nome} estava com problema: reiniciei e liberei ${v.fichas} ficha(s) para ${quem} (${c.linha}).`, ctx.thread.instance).catch(() => undefined);
-                return { liberado: true, instruction: `JÁ LIBEROU. Diga ao cliente, curto e gentil: "Prontinho! A trocadora teve um probleminha, já reiniciei e liberei as suas ${v.fichas} fichas. Pode pegar lá, qualquer coisa me avisa!"` };
+            const thread = ctx.thread; const agent = ctx.agent;
+            void (async () => {
+              const re = await reiniciarTrocadora(loja.id, 'maquina', motivo).catch((e) => ({ ok: false, voltouPronta: false, erro: String((e as Error).message) }));
+              const lib = re.voltouPronta
+                ? await liberarFichasTrocadora(loja.id, v.fichas, motivo).catch((e) => ({ ok: false, erro: String((e as Error).message) }))
+                : undefined;
+              if (lib?.ok) {
+                await deliver({ thread, agent, force: true, text: `Prontinho! Reiniciei a trocadora e liberei as suas ${v.fichas} fichas. Pode pegar lá, qualquer coisa me avisa!` }).catch(() => undefined);
+                await notifyGabriel(`✅ Trocadora da ${loja.nome} estava com problema: reiniciei e liberei ${v.fichas} ficha(s) para ${quem} (${c.linha}).`, thread.instance).catch(() => undefined);
+                return;
               }
-            }
-            await notifyGabriel(`🔧 Trocadora da ${loja.nome} com problema (display: "${uv.status.lcd}"). Tentei reiniciar e liberar ${v.fichas} ficha(s) para ${quem} (${c.linha}), mas não deu certo${'erro' in re && re.erro ? ` (${re.erro.slice(0, 120)})` : re.voltouPronta ? ' na liberação' : ': ela não voltou para PRONTA'}. Resolvam com o cliente, por favor.`, ctx.thread.instance).catch(() => undefined);
-            return { liberado: false, instruction: 'Não deu para liberar agora. Diga, gentil: "Localizei seu pagamento, mas a trocadora está com um probleminha. Já chamei a equipe pra liberar suas fichas e te aviso assim que sair." Não diga que liberou.' };
+              const porque = 'erro' in re && re.erro ? re.erro.slice(0, 120) : !re.voltouPronta ? 'ela não voltou para PRONTA' : `a liberação falhou${lib && 'erro' in lib ? ` (${String(lib.erro).slice(0, 100)})` : ''}`;
+              await notifyGabriel(`🔧 Trocadora da ${loja.nome}: tentei reiniciar e liberar ${v.fichas} ficha(s) para ${quem} (${c.linha}), mas não deu certo: ${porque}. Resolvam com o cliente, por favor.`, thread.instance).catch(() => undefined);
+              await deliver({ thread, agent, force: true, text: 'A trocadora ainda não voltou, já chamei a equipe pra liberar suas fichas. Te aviso assim que sair, desculpa a demora!' }).catch(() => undefined);
+            })().catch((e) => logger.warn({ err: String(e) }, 'trocadora: reiniciar/liberar falhou'));
+            return { liberado: 'em_andamento', instruction: `A venda confere e a trocadora travou: já estou reiniciando e as fichas saem sozinhas quando ela voltar (leva uns 3 minutos); o cliente recebe outra mensagem quando sair. Diga agora, curto e gentil: "Localizei seu pagamento! A trocadora deu uma travadinha, já estou reiniciando ela aqui. Em uns 3 minutinhos suas ${v.fichas} fichas saem, aguarda só um pouquinho do lado dela." Não diga que já liberou.` };
           }
           await notifyGabriel(`🔧 Trocadora da ${loja.nome} com problema (display: "${uv.status.lcd || uv.trocadora.status || 'sem resposta'}"). ${quem} pagou ${c.linha} — a venda confere. Reinicie a trocadora e libere ${v.fichas} ficha(s) para o cliente.`, ctx.thread.instance).catch(() => undefined);
           return { instruction: `A venda confere (${c.linha}) e a trocadora está com problema. Diga ao cliente, curto e gentil, que localizou o pagamento, que a trocadora teve um probleminha e que já estão resolvendo para liberar as ${v.fichas} fichas, e que avisa assim que sair. Não diga que já liberou.` };

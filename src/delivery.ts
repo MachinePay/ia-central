@@ -24,12 +24,17 @@ export type DeliverInput = {
   force?: boolean;
 };
 
+/** A resposta da IA nesta conversa sai sozinha (sem rascunho)? Conversa marcada, numero em automatico ou agente liberado. */
+export async function iaRespondeSozinha(thread: Thread, agent: Agent): Promise<boolean> {
+  const row = await one<{ ai_auto: boolean }>(`SELECT ai_auto FROM threads WHERE id = $1`, [thread.id]);
+  return !!row?.ai_auto || numberRule(numberOf(thread.instance)).auto || autoSendEnabled(agent, thread.channel);
+}
+
 /** Decide entre rascunho e envio; o envio de fato acontece no worker "outbound". */
 export async function deliver(i: DeliverInput): Promise<'DRAFT' | 'QUEUED'> {
   const outboundKey = createHash('sha256').update(`${i.thread.id}|${i.lastInboundId ?? ''}|${i.agent}|${i.force ? i.text : ''}`).digest('hex').slice(0, 32);
   // marcado "responde sozinha" nesta conversa (ou o numero todo em envio automatico): sai sem rascunho
-  const row = await one<{ ai_auto: boolean }>(`SELECT ai_auto FROM threads WHERE id = $1`, [i.thread.id]);
-  const auto = i.force || !!row?.ai_auto || numberRule(numberOf(i.thread.instance)).auto || autoSendEnabled(i.agent, i.thread.channel);
+  const auto = i.force || (await iaRespondeSozinha(i.thread, i.agent));
   const status = auto ? 'QUEUED' : 'DRAFT';
   const msg = await saveOutbound(i.thread.id, i.text, i.agent, status, { outboundKey, quotedId: i.quotedId });
   if (!msg) return status;
