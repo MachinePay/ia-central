@@ -22,6 +22,8 @@ export type DeliverInput = {
   quotedId?: string;
   /** mensagens do sistema (aprovacao decidida pelo Gabriel, aviso neutro) saem mesmo no modo rascunho */
   force?: boolean;
+  /** segunda mensagem para o mesmo pedido do cliente (ex.: mensagem padrao do suporte antes da resposta): chave propria */
+  tag?: string;
 };
 
 /** A resposta da IA nesta conversa sai sozinha (sem rascunho)? Conversa marcada, numero em automatico ou agente liberado. */
@@ -32,7 +34,7 @@ export async function iaRespondeSozinha(thread: Thread, agent: Agent): Promise<b
 
 /** Decide entre rascunho e envio; o envio de fato acontece no worker "outbound". */
 export async function deliver(i: DeliverInput): Promise<'DRAFT' | 'QUEUED'> {
-  const outboundKey = createHash('sha256').update(`${i.thread.id}|${i.lastInboundId ?? ''}|${i.agent}|${i.force ? i.text : ''}`).digest('hex').slice(0, 32);
+  const outboundKey = createHash('sha256').update(`${i.thread.id}|${i.lastInboundId ?? ''}|${i.agent}|${i.force ? i.text : ''}${i.tag ? `|${i.tag}` : ''}`).digest('hex').slice(0, 32);
   // marcado "responde sozinha" nesta conversa (ou o numero todo em envio automatico): sai sem rascunho
   const auto = i.force || (await iaRespondeSozinha(i.thread, i.agent));
   const status = auto ? 'QUEUED' : 'DRAFT';

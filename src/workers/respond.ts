@@ -19,6 +19,7 @@ import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary, wordsOf } from '../memory/style.js';
 import { summarizeThread } from '../memory/summarize.js';
 import { respostaPronta } from '../memory/quick-replies.js';
+import { BOAS_VINDAS_SUPORTE, boasVindasJaSaiu, ESPERA_AUTOMATICA_MS, NOTA_DEPOIS_DA_PADRAO, NUMEROS_COM_BOAS_VINDAS, precisaBoasVindas, semBoasVindasRepetida } from '../support/boas-vindas.js';
 import { route, switchLimitReached, type RouteDecision } from '../routing/route.js';
 
 const LOCK_MS = 90_000;
@@ -81,6 +82,29 @@ async function respond(threadId: string, started: number) {
     return;
   }
 
+  // suporte: mensagem padrao da equipe (lista de dados) no comeco do atendimento, uma vez so. O celular do suporte
+  // (WhatsApp Business) ja manda ela sozinho para quem e novo; a IA so manda quando ela nao saiu.
+  let padraoJaSaiu = false;
+  if (decision.action === 'AGENT' && decision.agent === 'CLARA' && thread.channel === 'WHATSAPP' && NUMEROS_COM_BOAS_VINDAS.has(thread.instance)) {
+    if (await precisaBoasVindas(threadId)) {
+      // da tempo do celular mandar a dele (2 a 10 s depois do "oi") antes de decidir
+      const primeira = pack.block[0]?.created_at ? new Date(pack.block[0].created_at).getTime() : Date.now();
+      const falta = ESPERA_AUTOMATICA_MS - (Date.now() - primeira);
+      if (falta > 0) await new Promise((r) => setTimeout(r, falta));
+      if (await precisaBoasVindas(threadId)) {
+        await deliver({ thread, agent: 'CLARA', text: BOAS_VINDAS_SUPORTE, lastInboundId: lastSeen, tag: 'boas-vindas' });
+        await setThread(threadId, { active_agent: 'CLARA', last_bot_at: new Date() });
+        // so cumprimentou ("oi", "boa tarde"): a mensagem padrao ja e a resposta
+        if (pack.block.every((m) => !(m.media?.length) && isSmallTalk(m.content))) {
+          await saveRun(threadId, { agent: 'CLARA', model: 'padrao', route: { ...decision, boasVindas: true }, toolCalls: [], inTok: 0, outTok: 0, latency: Date.now() - started, outcome: 'SENT', reply: BOAS_VINDAS_SUPORTE });
+          return;
+        }
+      }
+    }
+    padraoJaSaiu = await boasVindasJaSaiu(threadId);
+    if (padraoJaSaiu) decision.internalNote = `${decision.internalNote ?? ''}\n${NOTA_DEPOIS_DA_PADRAO}`.trim();
+  }
+
   // horario da IA ligado: na primeira resposta do turno para esta pessoa, cumprimenta e se apresenta com o turno
   let apresentar = false;
   if (decision.action === 'AGENT' && thread.channel === 'WHATSAPP') {
@@ -102,6 +126,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     const pronta = await respostaPronta({ instance: thread.instance, contact: pack.contact, block: pack.block, recent: pack.recent }).catch(() => undefined);
     if (pronta) {
       let text = pronta.text;
+      if (padraoJaSaiu) text = semBoasVindasRepetida(text);
       if (!emojisAllowed()) text = stripEmojis(text) || text;
       text = cleanHumanText(text) || text;
       const status = await deliver({ thread, agent: decision.agent, text, lastInboundId: lastSeen });
