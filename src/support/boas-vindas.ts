@@ -22,7 +22,7 @@ Enviar um print do comprovante da compra do serviço ou ficha.
 
 *Este canal não atende ligações*
 
-(Alessandra)`;
+(Clara)`;
 
 /** Numeros que usam a mensagem padrao do suporte. */
 export const NUMEROS_COM_BOAS_VINDAS = new Set(['suporte']);
