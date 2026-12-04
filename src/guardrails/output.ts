@@ -109,6 +109,13 @@ export function semSku(t: string): string {
     .replace(/[ \t]{2,}/g, ' ');
 }
 
+const PALAVRAS_COMUNS = new Set(
+  ('desculpa desculpe obrigado obrigada conferir confere verificar verifico aparece apareceu pagamento pagou paguei '
+  + 'comprovante maquina maquinas fichas liberar liberei liberado trocadora horario cartao credito debito valor '
+  + 'tecnico sistema certinho rapidinho instante momento entendi beleza combinado tranquilo pessoal amanha semana '
+  + 'mensagem mandar mandei manda enviar enviei pedido produto chegou chegar entrega').split(' '),
+);
+
 /**
  * Checagem antes de enviar: regras primeiro (sem custo); o modelo pequeno so reescreve quando algo foi sinalizado.
  */
@@ -121,6 +128,8 @@ export async function checkOutput(o: {
   didAction?: boolean;
   /** conversa pessoal: curto e so com palavras que o dono do numero ja usou */
   personal?: boolean; vocab?: Set<string>;
+  /** palavras que o cliente escreveu na conversa (podem voltar na resposta) */
+  clientWords?: Set<string>;
 }): Promise<OutputCheck> {
   const issues: string[] = [];
   // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever
@@ -139,7 +148,11 @@ export async function checkOutput(o: {
   if (o.shortClient && o.text.length > 280) issues.push('o cliente só cumprimentou ou mandou algo curto: responda curto (1 bolha) e não puxe assuntos antigos');
   if (o.personal) {
     if (o.text.length > 220) issues.push('conversa pessoal: está longo demais. Deixe em 1 ou 2 mensagens curtas, como você escreve para essa pessoa, sem conselho nem instrução');
-    const strange = o.vocab?.size ? [...new Set(wordsOf(o.text))].filter((w) => w.length >= 5 && !o.vocab!.has(w)) : [];
+    // so palavra "de outro mundo" (averiguada, lamentamos...): nao conta o que o proprio cliente escreveu (nomes,
+    // "Stitch") nem as palavras comuns de atendimento (desculpa, conferir, pagou...), que viravam reescrita a toa
+    const strange = o.vocab?.size
+      ? [...new Set(wordsOf(o.text))].filter((w) => w.length >= 6 && !o.vocab!.has(w) && !o.clientWords?.has(w) && !PALAVRAS_COMUNS.has(w))
+      : [];
     if (strange.length) issues.push(`usa palavras que você nunca usa (${strange.slice(0, 8).join(', ')}): troque por palavras simples do seu dia a dia ou tire a frase`);
   }
   const figs = unsupportedFigures(o.text, evidence);

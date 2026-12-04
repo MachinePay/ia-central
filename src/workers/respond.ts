@@ -16,7 +16,7 @@ import { acquireLock, keys, redis, releaseLock } from '../lib/redis.js';
 import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk } from '../guardrails/output.js';
 import { INTIMATE_RE } from '../memory/persona.js';
 import { buildContext, isPersonalChat } from '../memory/context.js';
-import { ownerVocabulary } from '../memory/style.js';
+import { ownerVocabulary, wordsOf } from '../memory/style.js';
 import { summarizeThread } from '../memory/summarize.js';
 import { respostaPronta } from '../memory/quick-replies.js';
 import { route, switchLimitReached, type RouteDecision } from '../routing/route.js';
@@ -98,7 +98,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
   }
 
   // pergunta de sempre (cumprimento, catalogo): resposta pronta da equipe, sem gastar o modelo grande
-  if (!apresentar && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts)) {
+  if (!apresentar && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.agent)) {
     const pronta = await respostaPronta({ instance: thread.instance, contact: pack.contact, block: pack.block, recent: pack.recent }).catch(() => undefined);
     if (pronta) {
       let text = pronta.text;
@@ -192,8 +192,9 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     intimateAllowed: INTIMATE_RE.test(pack.contact.treatment ?? '') || pack.recent.some((m) => m.sender === 'HUMAN' && INTIMATE_RE.test(m.content)),
     didAction: (result?.ctx.log ?? []).some((l) => /^(girakids_(orcamento|aprovar_orcamento)|primeplush_(orcamento|fechar_pedido))$/.test(l.tool) && !(l.output as any)?.erro && !(l.output as any)?.error),
     clientAskedBot: ASKS_BOT.test(pack.blockText), shortClient: pack.block.every((m) => isSmallTalk(m.content)),
-    personal: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log),
-    vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
+    personal: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent),
+    vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
+    clientWords: new Set([...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].flatMap((t) => wordsOf(t ?? ''))),
   });
   if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer

@@ -84,7 +84,7 @@ ${pack.thread.summary}` : '(conversa nova)',
   const common = fill(loadPrompt('comum'), vars);
   const contexto = fill(loadPrompt('contexto'), vars);
   // contato pessoal (amigo, familia, namorada): conversa, nao atendimento; ancora nas mensagens reais para essa pessoa
-  if (isPersonalChat(pack.contact.role, pack.thread.facts)) {
+  if (isPersonalChat(pack.contact.role, pack.thread.facts, undefined, agent)) {
     const own = await ownMessagesTo(pack.thread.id).catch(() => [] as string[]);
     const personal = fill(loadPrompt('pessoal'), {
       OWN_MESSAGES: own.length ? own.map((l) => `- ${l.slice(0, 200)}`).join('\n') : '(ainda nenhuma: escreva curto e simples)',

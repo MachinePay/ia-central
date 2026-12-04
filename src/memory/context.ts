@@ -79,8 +79,11 @@ export function historyText(recent: Message[]): string {
  * Contato pessoal (amigo, familia) conversa curto e informal. Mas se ele esta comprando (frete, cadastro, orcamento),
  * vira atendimento: resposta completa com valores, como para qualquer cliente.
  */
-export function isPersonalChat(role: string | null | undefined, facts: unknown, log?: Array<{ tool: string }>): boolean {
+export function isPersonalChat(role: string | null | undefined, facts: unknown, log?: Array<{ tool: string }>, agent?: string): boolean {
   if (role !== 'PESSOAL') return false;
+  // no suporte nao existe "papo de amigo": quem e da casa (ex.: o Leo testando) e atendido com o roteiro do suporte
+  // (antes o roteiro inteiro era trocado pelo pessoal e as respostas saiam travadas, teste de 04/12)
+  if (agent === 'CLARA') return false;
   const f = (facts ?? {}) as Record<string, unknown>;
   if (['login_confirmado_girakids', 'login_confirmado_primeplush', 'contas_girakids', 'frete_pendente', 'orcamento_girakids'].some((k) => f[k])) return false;
   return !(log ?? []).some((l) => /^(girakids_|primeplush_|catalogo_|login_cliente|frete_)/.test(l.tool));
