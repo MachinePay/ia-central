@@ -13,7 +13,7 @@ import { addCost, costToday, costUsd } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
 import { enqueueRespond, summarizeQueue } from '../lib/queues.js';
 import { acquireLock, keys, redis, releaseLock } from '../lib/redis.js';
-import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk } from '../guardrails/output.js';
+import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk, itensPedidos } from '../guardrails/output.js';
 import { INTIMATE_RE } from '../memory/persona.js';
 import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary, wordsOf } from '../memory/style.js';
@@ -220,6 +220,12 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     personal: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent),
     vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
     clientWords: new Set([...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].flatMap((t) => wordsOf(t ?? ''))),
+    personaName: thread.channel === 'WHATSAPP' ? personaFor(thread.instance).name : undefined,
+    // conversa andando (mensagem nossa, da IA ou da equipe, nas ultimas 3 h): sem "Boa noite, tudo bem?" de novo
+    alreadyGreeted: !apresentar && pack.recent.some((m) => m.direction === 'OUTBOUND' && m.status !== 'DRAFT' && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000),
+    // o que a IA ja pediu nas ultimas 3 h (a mensagem padrao do suporte nao conta: depois dela pode pedir de novo uma vez)
+    askedBefore: [...new Set(pack.recent.filter((m) => m.direction === 'OUTBOUND' && m.sender && m.sender !== 'HUMAN' && m.status !== 'DRAFT'
+      && !/PEDIMOS A COMPREENS/i.test(m.content) && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000).flatMap((m) => itensPedidos(m.content)))],
   });
   if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer

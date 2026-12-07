@@ -106,6 +106,14 @@ export async function sendDocument(instance: string, number: string, file: Buffe
   return id;
 }
 
+/** Manda uma foto por URL (ex.: foto do produto no catalogo), com legenda. */
+export async function sendImage(instance: string, number: string, url: string, caption?: string): Promise<string | undefined> {
+  const r = await evo('POST', `/message/sendMedia/${instance}`, { number, mediatype: 'image', mimetype: 'image/jpeg', fileName: 'foto.jpg', caption: caption ?? '', media: url });
+  const id: string | undefined = r?.key?.id;
+  if (id) await redis.set(keys.sent(id), '1', 'EX', 600);
+  return id;
+}
+
 /** Baixa a midia. Manda a mensagem inteira (com a chave de midia): so o id nao basta, a Evolution nao guarda mensagens. */
 export async function getMediaBase64(instance: string, key: unknown, message: unknown): Promise<{ base64: string; mimetype?: string } | undefined> {
   for (const body of [{ message: { key, message }, convertToMp4: false }, { message: { key }, convertToMp4: false }]) {

@@ -119,6 +119,60 @@ const PALAVRAS_COMUNS = new Set(
 /**
  * Checagem antes de enviar: regras primeiro (sem custo); o modelo pequeno so reescreve quando algo foi sinalizado.
  */
+// ------------------------------------------------------------------ jeito de conversa (07/12, conversas do Joao)
+const nrm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Nome com que a resposta se apresenta ("aqui quem fala e o Bruno", "sou a Ana", "Bruno aqui"), se houver. */
+export function nomesApresentados(text: string): string[] {
+  const out: string[] = [];
+  const re = /\b(?:aqui (?:quem fala )?[eé] (?:o|a)|quem fala [eé] (?:o|a)|sou (?:o|a)|meu nome [eé]|fala (?:o|a))\s+([A-ZÁÉÍÓÚÂÊÔÃÕ][a-zA-ZáéíóúâêôãõçÁÉÍÓÚÂÊÔÃÕÇ]+)/g;
+  for (const m of text.matchAll(re)) out.push(m[1]);
+  for (const m of text.matchAll(/(?:^|[.!?\n]\s*)([A-ZÁÉÍÓÚÂÊÔÃÕ][a-záéíóúâêôãõç]+) aqui\b/g)) out.push(m[1]);
+  return out;
+}
+
+const SO_CUMPRIMENTO = /^(?:(?:ol[aá]|oi+|opa|e a[ií]|fala|salve)[\s,!]*)?(?:(?:bom dia|boa tarde|boa noite)[\s,!.]*)?(?:(?:tudo (?:bem|certo|bom|joia|tranquilo|otimo|ótimo)|td bem|como vai)\s*(?:e (?:com )?(?:vc|voc[eê])\s*)?\??)?[\s!.,?]*$/i;
+/** Tira o cumprimento do comeco ("Boa noite, tudo bem?") quando a conversa ja esta andando. Se sobrar nada, devolve igual. */
+export function semCumprimentoRepetido(text: string): string {
+  const paras = text.split(/\n\s*\n/);
+  const frases = (paras[0] ?? '').split(/(?<=[.!?])\s+|\n/);
+  let i = 0;
+  while (i < frases.length && frases[i].trim() && SO_CUMPRIMENTO.test(frases[i].trim())) i++;
+  if (!i) return text;
+  const resto = [frases.slice(i).join(' ').trim(), ...paras.slice(1)].filter(Boolean).join('\n\n').trim();
+  return resto || text;
+}
+
+/** A mesma frase duas vezes na mesma resposta ("Vou dar uma averiguada, só um instante" no comeco e no fim): fica a primeira. */
+export function semFraseRepetida(text: string): string {
+  const vistas = new Set<string>();
+  const paras = text.split(/\n\s*\n/).map((p) => p.split(/(?<=[.!?])\s+/).filter((f) => {
+    const k = nrm(f).replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+    if (k.length < 12) return true;
+    if (vistas.has(k)) return false;
+    vistas.add(k);
+    return true;
+  }).join(' ').trim()).filter(Boolean);
+  return paras.join('\n\n') || text;
+}
+
+const ITENS: Array<[string, RegExp]> = [
+  ['CPF', /\bcpf\b/], ['CNPJ', /\bcnpj\b/], ['e-mail', /\be-?mail\b/], ['CEP', /\bcep\b/], ['endereço', /\bendere[cç]o\b/],
+  ['comprovante', /\b(comprovante|print)\b/], ['nome completo', /\bnome completo\b/], ['horário', /\bhor[aá]rio\b/],
+  ['final do cartão', /\b(final|[uú]ltimos (4 )?d[ií]gitos) do cart[aã]o\b/], ['número da máquina', /\bn[uú]mero da (m[aá]quina|poltrona)\b/],
+];
+const PEDE = /(\bme (passa|passe|manda|mande|envia|envie|informa|informe|confirma|confirme|fala)\b|\bpreciso d[oa]?s?\b|\bpode(ria)? (me )?(mandar|passar|enviar|informar|confirmar)\b|\bmanda pra mim\b|\?)/i;
+/** O que a mensagem pede ao cliente (CPF, comprovante, endereco...). */
+export function itensPedidos(text: string): string[] {
+  const out = new Set<string>();
+  for (const f of text.split(/(?<=[.!?\n])\s*/)) {
+    if (!PEDE.test(f)) continue;
+    const n = nrm(f);
+    for (const [nome, re] of ITENS) if (re.test(n)) out.add(nome);
+  }
+  return [...out];
+}
+
 export async function checkOutput(o: {
   text: string; channel: Channel; agent: Agent; evidence: string[]; facts: unknown; kbConsulted: boolean;
   clientAskedBot?: boolean; shortClient?: boolean;
@@ -130,8 +184,23 @@ export async function checkOutput(o: {
   personal?: boolean; vocab?: Set<string>;
   /** palavras que o cliente escreveu na conversa (podem voltar na resposta) */
   clientWords?: Set<string>;
+  /** nome de quem responde (o numero): nunca se apresenta com outro */
+  personaName?: string;
+  /** a conversa ja esta andando (mensagem nossa nas ultimas horas): sem cumprimento de novo */
+  alreadyGreeted?: boolean;
+  /** o que a IA ja pediu ao cliente nesta conversa (CPF, comprovante...): nao pede de novo */
+  askedBefore?: string[];
 }): Promise<OutputCheck> {
   const issues: string[] = [];
+  if (o.alreadyGreeted) o.text = semCumprimentoRepetido(o.text);
+  o.text = semFraseRepetida(o.text);
+  if (o.personaName) {
+    const meu = nrm(o.personaName.split(/\s+/)[0]);
+    const outros = nomesApresentados(o.text).filter((n) => nrm(n) !== meu);
+    if (outros.length) issues.push(`se apresenta como ${outros.join(', ')}, mas quem escreve é ${o.personaName}: tire essa apresentação (não diga nome nenhum) e deixe o resto igual`);
+  }
+  const repetidos = o.askedBefore?.length ? itensPedidos(o.text).filter((i) => o.askedBefore!.includes(i)) : [];
+  if (repetidos.length) issues.push(`pede de novo ${repetidos.join(', ')}, que você já pediu antes nesta conversa: não peça de novo. Tire esse pedido; se o cliente ainda não mandou, siga com o que já tem ou diga só que fica no aguardo, sem insistir e sem dizer que não dá para continuar`);
   // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever
   if (/\b(sku|c[oó]digo do produto|c[oó]d\. ?do produto)\b/i.test(o.text)) issues.push('fala de SKU ou código do produto, que é interno: reescreva sem mencionar SKU nem código (use o nome do produto) e sem pedir isso ao cliente');
   o.text = semSku(limparInvisiveis(o.text));

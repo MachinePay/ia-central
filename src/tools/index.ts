@@ -4,7 +4,7 @@ import { requestApproval, NEUTRAL_REPLY, type ApprovalAction } from '../approval
 import { deliver, iaRespondeSozinha, notifyGabriel, notifyInstanceOwner } from '../delivery.js';
 import { logger } from '../lib/logger.js';
 import { recentMessages, saveOutbound, setThread } from '../domain/repo.js';
-import { sendText } from '../channels/whatsapp/evolution.js';
+import { sendImage, sendText } from '../channels/whatsapp/evolution.js';
 import type { Agent, Contact, Specialist, Thread } from '../domain/types.js';
 import { one, q } from '../lib/db.js';
 import { env, setting } from '../lib/env.js';
@@ -81,6 +81,31 @@ function shared(ctx: ToolCtx): ToolSet {
           como_pedir: COMO_PEDIR,
           regra: 'Use só estes preços. Fale preço por unidade e o total do pacote. Se o produto não aparecer, diga que vai confirmar com o comercial.',
         };
+      }),
+    }),
+    fotos_produtos: tool({
+      description: 'Manda para o cliente, aqui no WhatsApp, as FOTOS dos produtos da Girakids (até 4), com nome e preço na legenda. Use quando o cliente pedir foto ("tem foto?", "manda as fotos"). Busque pelo nome do produto como no catalogo_girakids.',
+      inputSchema: z.object({ busca: z.string().min(2).max(120), quantas: z.number().int().min(1).max(4).optional() }),
+      execute: wrap(ctx, 'fotos_produtos', async ({ busca, quantas }) => {
+        const r = await catalogo({ busca });
+        const comFoto = r.produtos.filter((p) => p.imagemUrl).slice(0, quantas ?? 3);
+        if (!comFoto.length) {
+          return { enviado: false, instrucao: 'Não tenho foto desse produto no catálogo. Diga numa frase que vai separar as fotos e já manda (uma vez só) e use avisar_dono pedindo as fotos para o cliente.' };
+        }
+        if (ctx.thread.channel !== 'WHATSAPP' || !(await iaRespondeSozinha(ctx.thread, ctx.agent))) {
+          return { enviado: false, fotos_disponiveis: comFoto.map((p) => p.nome), instrucao: 'As fotos não saem sozinhas nesta conversa. Diga numa frase que vai mandar as fotos (uma vez só) e use avisar_dono com os produtos para alguém mandar.' };
+        }
+        const enviados: string[] = [];
+        for (const p of comFoto) {
+          const url = p.imagemUrl!.replace(/\.webp(\?.*)?$/i, '.jpg'); // WhatsApp mostra jpg como foto; o Cloudinary converte pela extensao
+          const legenda = `${p.nome} · ${brl(p.precoVenda)} a unidade${p.unidadesPacote > 1 ? `, pacote com ${p.unidadesPacote}` : ''}`;
+          const id = await sendImage(ctx.thread.instance, ctx.thread.external_id, url, legenda).catch((e) => { logger.warn({ err: String(e), produto: p.nome }, 'foto do produto nao enviada'); return undefined; });
+          if (!id) continue;
+          enviados.push(p.nome);
+          await saveOutbound(ctx.thread.id, `[foto enviada: ${legenda}]`, ctx.agent, 'SENT', { foto: true }, `wa:${ctx.thread.instance}:${id}`).catch(() => undefined);
+        }
+        if (!enviados.length) return { enviado: false, instrucao: 'Não consegui mandar as fotos agora. Diga numa frase que vai mandar as fotos e use avisar_dono.' };
+        return { enviado: true, fotos: enviados, instrucao: 'As fotos JÁ FORAM enviadas, com nome e preço na legenda. Não repita a lista nem os preços e não diga que vai averiguar: escreva no máximo uma frase curta (ex.: "Segue as fotos. Qual te agradou mais?").' };
       }),
     }),
     minha_mensalidade: tool({
