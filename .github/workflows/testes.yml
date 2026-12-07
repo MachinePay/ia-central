@@ -35,5 +35,7 @@ jobs:
           node-version: 22.21.1
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci
+      # npm install (como a Vercel), nao npm ci: o lock do painel gerado no Windows nao traz os pacotes
+      # opcionais do Linux (@emnapi/* do rolldown) e o npm ci recusava
+      - run: npm install --no-audit --no-fund
       - run: npm run build
