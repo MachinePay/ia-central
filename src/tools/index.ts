@@ -79,7 +79,7 @@ function shared(ctx: ToolCtx): ToolSet {
           categorias: !busca && !categoria ? (r.categorias ?? []).map((c: any) => c.nome ?? c.categoria) : undefined,
           loja: `${LOJA_URL}/catalogo`,
           como_pedir: COMO_PEDIR,
-          regra: 'Use só estes preços. Fale preço por unidade e o total do pacote. Se o produto não aparecer, diga que vai confirmar com o comercial.',
+          regra: 'Use só estes preços. Fale preço por unidade e o total do pacote. Se o produto não aparecer, diga que vai confirmar com o comercial. Esta busca NÃO diz qual produto serve em qual máquina (GV-30, Take Ball...): isso só vem de O QUE VOCÊ SABE; nunca afirme compatibilidade pelo resultado da busca.',
         };
       }),
     }),
