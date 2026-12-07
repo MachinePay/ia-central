@@ -173,6 +173,33 @@ export function itensPedidos(text: string): string[] {
   return [...out];
 }
 
+// ------------------------------------------------------------------ produto x maquina (07/12: "para a GV-30 e a capsula 105 mm")
+// compacta para comparar: "GV-30" = "gv30", "2 polegadas" = 2" = "2pol", "105 mm" = "105mm"
+const compacto = (t: string) => nrm(t).replace(/polegadas?|\bpol\b\.?|"/g, 'pol').replace(/[\s\-–]+/g, '');
+const MODELO_RE = /\bgv\s?-?\s?\d{2}\b|\btake\s?ball\b/gi;
+const PRODUTO_RE = /\b(c[aá]psulas?|polegadas?|\d+\s?mm|brinquedos?|bolinhas?|pel[uú]cias?|kits?|machine ?coin|m[oó]dulos?|expositor|mostru[aá]rio|sleeves?|pe[cç]as?|placas?|noteiro|catracas?)\b/i;
+const COMPAT_RE = /\b(serve|servem|usa|usam|[eé] (a|o)|s[aã]o (as|os)|compat[ií]ve(l|is)|funciona|funcionam|para (a|o)|pra|cabe|cabem|vai na|vai no|da (sua )?gv)\b/i;
+const TAMANHO_RE = /\d+(?:[.,]\d+)?\s?(?:mm|cm|polegadas?|pol\b|")/gi;
+
+/**
+ * Frases que dizem qual produto serve em qual maquina (GV-30, Take Ball) sem isso estar nas fontes (o que a IA sabe,
+ * ferramentas, o que o cliente escreveu). Os fatos/resumo da conversa NAO contam: foi de la que o erro se repetiu.
+ */
+export function compatibilidadeSemFonte(text: string, fontes: string[]): string[] {
+  const pedacos = fontes.flatMap((f) => f.split(/\n|\n|","|(?<=[.;])\s+|\|/)).map(compacto).filter(Boolean);
+  const out: string[] = [];
+  for (const frase of text.split(/(?<=[.!?\n])\s*/)) {
+    const f = frase.trim();
+    if (!f || f.endsWith('?')) continue; // pergunta ("sua maquina e GV-30?") nao afirma nada
+    const modelos = [...new Set((f.match(MODELO_RE) ?? []).map(compacto))];
+    if (!modelos.length || !PRODUTO_RE.test(f) || !COMPAT_RE.test(f)) continue;
+    const tamanhos = [...new Set((f.match(TAMANHO_RE) ?? []).map(compacto))];
+    const temFonte = modelos.every((m) => pedacos.some((p) => p.includes(m) && tamanhos.every((z) => p.includes(z))));
+    if (!temFonte) out.push(f);
+  }
+  return out;
+}
+
 export async function checkOutput(o: {
   text: string; channel: Channel; agent: Agent; evidence: string[]; facts: unknown; kbConsulted: boolean;
   clientAskedBot?: boolean; shortClient?: boolean;
@@ -190,6 +217,8 @@ export async function checkOutput(o: {
   alreadyGreeted?: boolean;
   /** o que a IA ja pediu ao cliente nesta conversa (CPF, comprovante...): nao pede de novo */
   askedBefore?: string[];
+  /** o que o cliente escreveu (fonte valida para "a minha GV-30 usa 2 polegadas") */
+  clientTexts?: string[];
 }): Promise<OutputCheck> {
   const issues: string[] = [];
   if (o.alreadyGreeted) o.text = semCumprimentoRepetido(o.text);
@@ -199,6 +228,9 @@ export async function checkOutput(o: {
     const outros = nomesApresentados(o.text).filter((n) => nrm(n) !== meu);
     if (outros.length) issues.push(`se apresenta como ${outros.join(', ')}, mas quem escreve é ${o.personaName}: tire essa apresentação (não diga nome nenhum) e deixe o resto igual`);
   }
+  const fontesCompat = [...o.evidence, ...(o.clientTexts ?? [])];
+  const semFonte = compatibilidadeSemFonte(o.text, fontesCompat);
+  if (semFonte.length) issues.push(`diz qual produto serve em qual máquina sem isso estar no que você sabe ("${semFonte.join('" / "').slice(0, 300)}"): tire essa afirmação (não diga qual tamanho ou produto serve nessa máquina) e diga que vai confirmar com o comercial qual serve nela. Não ofereça outro tamanho no lugar`);
   const repetidos = o.askedBefore?.length ? itensPedidos(o.text).filter((i) => o.askedBefore!.includes(i)) : [];
   if (repetidos.length) issues.push(`pede de novo ${repetidos.join(', ')}, que você já pediu antes nesta conversa: não peça de novo. Tire esse pedido; se o cliente ainda não mandou, siga com o que já tem ou diga só que fica no aguardo, sem insistir e sem dizer que não dá para continuar`);
   // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever
@@ -256,7 +288,7 @@ export async function checkOutput(o: {
       );
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       const fixed = semSku(limparInvisiveis(r.text).trim());
-      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed)) continue;
+      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed) || compatibilidadeSemFonte(fixed, fontesCompat).length) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
       if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };
       return { text: fixed, issues, blocked: false };

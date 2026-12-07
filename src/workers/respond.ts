@@ -220,6 +220,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     personal: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent),
     vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
     clientWords: new Set([...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].flatMap((t) => wordsOf(t ?? ''))),
+    clientTexts: [...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].filter(Boolean),
     personaName: thread.channel === 'WHATSAPP' ? personaFor(thread.instance).name : undefined,
     // conversa andando (mensagem nossa, da IA ou da equipe, nas ultimas 3 h): sem "Boa noite, tudo bem?" de novo
     alreadyGreeted: !apresentar && pack.recent.some((m) => m.direction === 'OUTBOUND' && m.status !== 'DRAFT' && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000),
