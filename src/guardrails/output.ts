@@ -260,7 +260,7 @@ export async function checkOutput(o: {
   const semFonte = compatibilidadeSemFonte(o.text, fontesCompat);
   if (semFonte.length) issues.push(`diz qual produto serve em qual máquina sem isso estar no que você sabe ("${semFonte.join('" / "').slice(0, 300)}"): tire essa afirmação (não diga qual tamanho ou produto serve nessa máquina) e diga que vai confirmar com o comercial qual serve nela. Não ofereça outro tamanho no lugar`);
   const precosVelhos = o.precoFontes ? precosSemFonte(o.text, o.precoFontes) : [];
-  if (precosVelhos.length) issues.push(`fala preço que não veio do site consultado agora (${precosVelhos.join(', ')}): preço de memória, da base ou de conversa antiga pode estar velho. Tire esses valores (não ponha outro no lugar) e diga só que vai confirmar o valor atualizado e já passa`);
+  if (precosVelhos.length) issues.push(`fala preço que não veio do site consultado agora (${precosVelhos.join(', ')}): preço de memória, da base ou de conversa antiga pode estar velho. Tire esses valores (não ponha outro no lugar) e deixe o resto da mensagem como está`);
   const repetidos = o.askedBefore?.length ? itensPedidos(o.text).filter((i) => o.askedBefore!.includes(i)) : [];
   if (repetidos.length) issues.push(`pede de novo ${repetidos.join(', ')}, que você já pediu antes nesta conversa: não peça de novo. Tire esse pedido; se o cliente ainda não mandou, siga com o que já tem ou diga só que fica no aguardo, sem insistir e sem dizer que não dá para continuar`);
   // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever

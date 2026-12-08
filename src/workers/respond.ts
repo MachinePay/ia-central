@@ -13,7 +13,7 @@ import { addCost, costToday, costUsd } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
 import { enqueueRespond, summarizeQueue } from '../lib/queues.js';
 import { acquireLock, keys, redis, releaseLock } from '../lib/redis.js';
-import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk, itensPedidos } from '../guardrails/output.js';
+import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk, itensPedidos, precosSemFonte } from '../guardrails/output.js';
 import { INTIMATE_RE } from '../memory/persona.js';
 import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary, wordsOf } from '../memory/style.js';
@@ -44,6 +44,11 @@ async function precosRecentes(threadId: string): Promise<string[]> {
     `SELECT tool_calls FROM agent_runs WHERE thread_id = $1 AND created_at > now() - interval '2 hours'`, [threadId],
   ).catch(() => []);
   return r.flatMap((x) => fontesDePreco(Array.isArray(x.tool_calls) ? x.tool_calls : []));
+}
+
+/** Onde um preco pode ter vindo: ferramentas desta resposta e das ultimas 2 h, e o que o cliente escreveu. */
+async function fontesDePrecoDaConversa(threadId: string, log: Array<{ tool: string; output: unknown }>, pack: { recent: Array<{ direction: string; content: string }>; blockText: string }): Promise<string[]> {
+  return [...fontesDePreco(log), ...(await precosRecentes(threadId)), ...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].filter(Boolean);
 }
 
 async function saveRun(threadId: string, r: RunLog) {
@@ -208,6 +213,20 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     thread = out.thread;
     routeLog = { ...decision, handoffs: out.hops };
     reply = result.text || (result.ctx.approvalRequested ? NEUTRAL_REPLY : '');
+    // venda com preco que nao veio do site agora (memoria, base, mensagem antiga): o Joao consulta o site e
+    // responde de novo com o valor de agora, sem "vou confirmar" (08/12: MachinePay por 600,00 da Black Friday)
+    const velhos = agent === 'JOAO' && reply ? precosSemFonte(reply, await fontesDePrecoDaConversa(threadId, result.ctx.log, pack)) : [];
+    if (velhos.length && agent === 'JOAO') {
+      const nota = `${decision.internalNote ?? ''}\nATENÇÃO: você ia mandar ${velhos.join(', ')}, valor que NÃO veio do site consultado agora (preço de memória ou da base pode ser de promoção que acabou). Chame catalogo_girakids AGORA para cada produto de que vai falar o preço e responda usando só os preços que o site trouxer. Não diga "vou confirmar o valor": consulte e já mande o valor certo. Só se o produto não aparecer no site, não diga preço dele e use avisar_dono.`.trim();
+      const again = await runAgent('JOAO', pack, { internalNote: nota, previous: thread.active_agent, introduce: false });
+      if (again.text && !again.ctx.handoff) {
+        again.ctx.log.unshift(...result.ctx.log);
+        again.ctx.evidence.push(...result.ctx.evidence);
+        result = again;
+        reply = again.text;
+        routeLog = { ...(routeLog as object), precoRefeito: velhos };
+      }
+    }
   }
 
   if (!reply) {
@@ -242,9 +261,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     askedBefore: [...new Set(pack.recent.filter((m) => m.direction === 'OUTBOUND' && m.sender && m.sender !== 'HUMAN' && m.status !== 'DRAFT'
       && !/PEDIMOS A COMPREENS/i.test(m.content) && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000).flatMap((m) => itensPedidos(m.content)))],
     // venda: preco so do site/ferramenta consultado agora (ou nas ultimas 2 h) e do que o cliente escreveu; nunca da base
-    precoFontes: agent === 'JOAO'
-      ? [...fontesDePreco(result?.ctx.log ?? []), ...(await precosRecentes(threadId)), ...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText]
-      : undefined,
+    precoFontes: agent === 'JOAO' ? await fontesDePrecoDaConversa(threadId, result?.ctx.log ?? [], pack) : undefined,
   });
   if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
