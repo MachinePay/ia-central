@@ -79,7 +79,7 @@ function shared(ctx: ToolCtx): ToolSet {
           categorias: !busca && !categoria ? (r.categorias ?? []).map((c: any) => c.nome ?? c.categoria) : undefined,
           loja: `${LOJA_URL}/catalogo`,
           como_pedir: COMO_PEDIR,
-          regra: 'Use só estes preços. Fale preço por unidade e o total do pacote. Se o produto não aparecer, diga que vai confirmar com o comercial. Esta busca NÃO diz qual produto serve em qual máquina (GV-30, Take Ball...): isso só vem de O QUE VOCÊ SABE; nunca afirme compatibilidade pelo resultado da busca.',
+          regra: 'Use só estes preços (são os de agora; preço que você lembra, da base ou de mensagem antiga não vale). Fale preço por unidade e o total do pacote. Se o produto não aparecer, diga que vai confirmar com o comercial. Esta busca NÃO diz qual produto serve em qual máquina (GV-30, Take Ball...): isso só vem de O QUE VOCÊ SABE; nunca afirme compatibilidade pelo resultado da busca.',
         };
       }),
     }),
@@ -181,9 +181,13 @@ function catalogTool(ctx: ToolCtx) {
         const data = await r.json();
         return { fonte: `catálogo ${c.name} (tempo real)`, itens: data };
       }
+      // sem catalogo proprio: o site da Girakids (MachinePay, Machine Coin, maquinas, insumos) e a fonte de preco de agora
+      const site = await catalogo({ busca: query }).catch(() => undefined);
+      if (site?.produtos.length) return { fonte: 'site Girakids (tempo real)', produtos: site.produtos.slice(0, 15).map(produtoLinha), regra: 'Use só estes preços (são os de agora).' };
       const chunks = await searchKnowledge(query, c?.slug ?? null, 6, ['produto', 'politica'], ctx.thread.instance);
       if (!chunks.length) return { itens: [], note: `Sem catálogo para ${c?.name ?? 'esta empresa'}. NÃO informe preço; ${c?.site ? `mande o site ${c.site} ou ` : ''}ofereça confirmar com a equipe.` };
-      return { fonte: 'tabela cadastrada', itens: chunks.map((x) => ({ titulo: x.title, conteudo: x.content })) };
+      // a tabela cadastrada pode estar velha (promocao que acabou): serve para descrever, nunca para dar preco
+      return { fonte: 'tabela cadastrada', itens: chunks.map((x) => ({ titulo: x.title, conteudo: x.content })), regra: 'Esta tabela pode estar desatualizada: NÃO informe nenhum preço daqui. Diga que vai confirmar o valor atualizado e use avisar_dono.' };
     }),
   });
 }

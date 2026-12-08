@@ -26,8 +26,11 @@ export const COMO_PEDIR = [
 type Catalogo = { produtos: GkProduto[]; total: number; paginas: number; categorias?: Array<{ categoria: string; total: number }> };
 export async function catalogo(o: { busca?: string; categoria?: string; pagina?: number }): Promise<Catalogo> {
   if (!o.busca) return catalogoBruto(o);
+  // o site guarda "Machine Pay" separado: "machinepay" junto nao achava nada
+  const busca0 = o.busca.replace(/machine\s*pay/gi, 'machine pay').replace(/machine\s*coin/gi, 'machine coin').replace(/compact\s*pay/gi, 'compact pay').replace(/smart\s*pro/gi, 'smart pro');
+  o = { ...o, busca: busca0 };
   const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const palavras = norm(o.busca).replace(/[^\w\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !/^(de|da|do|com|para|pct|pacote|pacotes|unidade|unidades)$/.test(w));
+  const palavras = norm(busca0).replace(/[^\w\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !/^(de|da|do|com|para|pct|pacote|pacotes|unidade|unidades)$/.test(w));
   // palavra que da nome ao produto (pokemon, minecraft, bolinha...): o resultado tem que conter ela
   const chave = palavras.find((w) => !/^\d+$/.test(w) && !/^(polegada|polegadas|capsula|capsulas|brinquedo|brinquedos|mm)$/.test(w)) ?? palavras[0];
   const bate = (p: GkProduto) => !chave || norm(`${p.nome} ${p.descricao ?? ''} ${p.categoria} ${p.sku}`).includes(chave);

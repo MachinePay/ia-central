@@ -181,6 +181,32 @@ const PRODUTO_RE = /\b(c[aá]psulas?|polegadas?|\d+\s?mm|brinquedos?|bolinhas?|p
 const COMPAT_RE = /\b(serve|servem|usa|usam|[eé] (a|o)|s[aã]o (as|os)|compat[ií]ve(l|is)|funciona|funcionam|para (a|o)|pra|cabe|cabem|vai na|vai no|da (sua )?gv)\b/i;
 const TAMANHO_RE = /\d+(?:[.,]\d+)?\s?(?:mm|cm|polegadas?|pol\b|")/gi;
 
+// valor em dinheiro com ou sem "R$": "R$ 980", "600,00", "1.200,00", "550 reais"
+const PRECO_RE = /R\$\s?\d[\d.,]*|\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d[\d.,]*\s?reais\b/gi;
+/**
+ * Precos sem fonte de AGORA (08/12: o Joao ofereceu a MachinePay por 600,00, preco da Black Friday que estava na
+ * base; o site ja estava em R$ 980). Preco so vale se veio de ferramenta consultada agora (site, orcamento, frete)
+ * ou do que o cliente escreveu. A base de conhecimento, os fatos e o resumo NAO contam. Conta feita com esses
+ * valores (pacotes x preco, subtotal + frete) vale. Mensalidade fica de fora: nao esta no site.
+ */
+export function precosSemFonte(text: string, fontes: string[]): string[] {
+  const ev = fontes.join('\n');
+  const evNums = new Set((ev.match(/\d[\d.,]*/g) ?? []).map(toNumber).filter((n): n is number => n !== undefined));
+  const evMoney = new Set([
+    ...(ev.match(PRECO_RE) ?? []).map(toNumber),
+    ...[...ev.matchAll(/"(?:preco\w*|total\w*|valor\w*|subtotal|frete)"\s*:\s*(\d+(?:\.\d+)?)/gi)].map((m) => Number(m[1])),
+  ].filter((n): n is number => n !== undefined && n > 0));
+  const out: string[] = [];
+  for (const frase of text.split(/\n+|(?<=[.!?])\s+/)) {
+    if (/mensalidade/i.test(frase)) continue;
+    for (const f of frase.match(PRECO_RE) ?? []) {
+      const n = toNumber(f);
+      if (n !== undefined && n > 0 && !evNums.has(n) && !derivado(n, evMoney)) out.push(f.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+
 /**
  * Frases que dizem qual produto serve em qual maquina (GV-30, Take Ball) sem isso estar nas fontes (o que a IA sabe,
  * ferramentas, o que o cliente escreveu). Os fatos/resumo da conversa NAO contam: foi de la que o erro se repetiu.
@@ -219,6 +245,8 @@ export async function checkOutput(o: {
   askedBefore?: string[];
   /** o que o cliente escreveu (fonte valida para "a minha GV-30 usa 2 polegadas") */
   clientTexts?: string[];
+  /** venda: preco so vale se estiver aqui (saidas de ferramenta das ultimas 2 h + o que o cliente escreveu) */
+  precoFontes?: string[];
 }): Promise<OutputCheck> {
   const issues: string[] = [];
   if (o.alreadyGreeted) o.text = semCumprimentoRepetido(o.text);
@@ -231,6 +259,8 @@ export async function checkOutput(o: {
   const fontesCompat = [...o.evidence, ...(o.clientTexts ?? [])];
   const semFonte = compatibilidadeSemFonte(o.text, fontesCompat);
   if (semFonte.length) issues.push(`diz qual produto serve em qual máquina sem isso estar no que você sabe ("${semFonte.join('" / "').slice(0, 300)}"): tire essa afirmação (não diga qual tamanho ou produto serve nessa máquina) e diga que vai confirmar com o comercial qual serve nela. Não ofereça outro tamanho no lugar`);
+  const precosVelhos = o.precoFontes ? precosSemFonte(o.text, o.precoFontes) : [];
+  if (precosVelhos.length) issues.push(`fala preço que não veio do site consultado agora (${precosVelhos.join(', ')}): preço de memória, da base ou de conversa antiga pode estar velho. Tire esses valores (não ponha outro no lugar) e diga só que vai confirmar o valor atualizado e já passa`);
   const repetidos = o.askedBefore?.length ? itensPedidos(o.text).filter((i) => o.askedBefore!.includes(i)) : [];
   if (repetidos.length) issues.push(`pede de novo ${repetidos.join(', ')}, que você já pediu antes nesta conversa: não peça de novo. Tire esse pedido; se o cliente ainda não mandou, siga com o que já tem ou diga só que fica no aguardo, sem insistir e sem dizer que não dá para continuar`);
   // codigo interno nunca sai para o cliente: tira na hora e, se a frase falava disso, manda reescrever
@@ -288,7 +318,8 @@ export async function checkOutput(o: {
       );
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       const fixed = semSku(limparInvisiveis(r.text).trim());
-      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed) || compatibilidadeSemFonte(fixed, fontesCompat).length) continue;
+      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed) || compatibilidadeSemFonte(fixed, fontesCompat).length
+        || (o.precoFontes && precosSemFonte(fixed, o.precoFontes).length)) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
       if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };
       return { text: fixed, issues, blocked: false };

@@ -32,6 +32,20 @@ type RunLog = {
   latency: number; outcome: string; reply?: string; error?: string;
 };
 
+/** Saidas de ferramenta que valem como preco: nada que venha da base de conhecimento (pode estar velho). */
+function fontesDePreco(log: Array<{ tool: string; output: unknown }>): string[] {
+  return log
+    .filter((l) => l.tool !== 'search_knowledge_base' && !(l.tool === 'get_product_catalog' && (l.output as any)?.fonte === 'tabela cadastrada'))
+    .map((l) => JSON.stringify(l.output ?? ''));
+}
+/** O que as ferramentas trouxeram nesta conversa nas ultimas 2 h (o cliente pode voltar ao preco que ja recebeu). */
+async function precosRecentes(threadId: string): Promise<string[]> {
+  const r = await q<{ tool_calls: Array<{ tool: string; output: unknown }> | null }>(
+    `SELECT tool_calls FROM agent_runs WHERE thread_id = $1 AND created_at > now() - interval '2 hours'`, [threadId],
+  ).catch(() => []);
+  return r.flatMap((x) => fontesDePreco(Array.isArray(x.tool_calls) ? x.tool_calls : []));
+}
+
 async function saveRun(threadId: string, r: RunLog) {
   const cost = costUsd(r.model, r.inTok, r.outTok, r.cachedTok ?? 0);
   if (r.inTok || r.outTok) await addCost(cost);
@@ -227,6 +241,10 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     // o que a IA ja pediu nas ultimas 3 h (a mensagem padrao do suporte nao conta: depois dela pode pedir de novo uma vez)
     askedBefore: [...new Set(pack.recent.filter((m) => m.direction === 'OUTBOUND' && m.sender && m.sender !== 'HUMAN' && m.status !== 'DRAFT'
       && !/PEDIMOS A COMPREENS/i.test(m.content) && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000).flatMap((m) => itensPedidos(m.content)))],
+    // venda: preco so do site/ferramenta consultado agora (ou nas ultimas 2 h) e do que o cliente escreveu; nunca da base
+    precoFontes: agent === 'JOAO'
+      ? [...fontesDePreco(result?.ctx.log ?? []), ...(await precosRecentes(threadId)), ...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText]
+      : undefined,
   });
   if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
