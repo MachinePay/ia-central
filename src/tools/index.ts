@@ -12,7 +12,8 @@ import { clip } from '../lib/util.js';
 import type { Company } from '../memory/context.js';
 import { historyText } from '../memory/context.js';
 import { searchKnowledge } from '../memory/kb.js';
-import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, type ContaGirakids } from '../integrations/girakids.js';
+import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, pedidosEmAndamento, pedidoAndamentoLinha, type ContaGirakids } from '../integrations/girakids.js';
+import { pareceComprovante } from '../integrations/pagou.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
 import { conferirMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
 import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, finaisDoCartao, lerComprovante, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
@@ -71,11 +72,11 @@ const company = (ctx: ToolCtx, slug?: string | null) =>
  * (07/12, Glauco: pagou R$ 887,71 na chave PIX e o Joao gerou o pedido 70402 com outro PIX do mesmo valor).
  */
 export async function pagouSemPedidoDaIa(threadId: string, pedidosEm: string[]): Promise<{ valor?: string } | undefined> {
-  const r = await one<{ content: string; created_at: Date }>(
+  const linhas = await q<{ content: string; created_at: Date }>(
     `SELECT content, created_at FROM messages WHERE thread_id = $1 AND direction = 'INBOUND' AND created_at > now() - interval '72 hours'
-        AND (content ~* '\\[Imagem:[^\\]]{0,40}comprovante' OR content ~* '(j[aá] (fiz o |foi feito o )?pag(uei|o)|pix j[aá] (foi )?(feito|pago)|j[aá] fiz o pix|j[aá] transferi)')
-      ORDER BY created_at DESC LIMIT 1`, [threadId],
+        AND content ~* '(comprovante|pag|pix|transfer)' ORDER BY created_at DESC LIMIT 30`, [threadId],
   );
+  const r = linhas.find((m) => pareceComprovante(m.content));
   if (!r) return undefined;
   if (pedidosEm.some((em) => new Date(em).getTime() < new Date(r.created_at).getTime())) return undefined;
   return { valor: r.content.match(/R\$\s?[\d.]+,\d{2}/)?.[0] };
@@ -327,15 +328,19 @@ Dá para trocar a senha no site depois.`;
             ? { salvo: `CPF/CNPJ final ${salvo.documento.slice(-4)} (${salvo.nome})`, pergunte: `Antes de fechar, pergunte: "seu login é o ${salvo.documento.length === 14 ? 'CNPJ' : 'CPF'} terminado em ${salvo.documento.slice(-4)}?"` }
             : { salvo: null, pergunte: 'Peça o CPF ou CNPJ e o nome completo do cliente: é o login dele na PrimePlush.' };
         }
+        const andamento = async (c: ContaGirakids) => {
+          const a = await pedidosEmAndamento(c).catch(() => []);
+          return a.length ? { pedidos_em_andamento: a.map(pedidoAndamentoLinha), atencao: 'Este cliente já tem pedido em andamento (acima). Antes de montar outro, veja se ele está falando desse pedido; não gere pedido nem PIX de novo para o mesmo.' } : {};
+        };
         if (acao === 'confirmar') {
           const contas: ContaGirakids[] = facts().contas_girakids ?? [];
           const c = contas.find((x) => x.id === String(cliente_id)) ?? (salvo && (!cliente_id || salvo.id === String(cliente_id)) ? salvo : undefined);
           if (!c) return { erro: 'Essa conta não está entre as encontradas. Busque de novo (acao=buscar).' };
           await confirmarGk(c as ContaGirakids);
-          return { ok: true, salvo: contaLinha(c as ContaGirakids), proximo: 'Login confirmado. Pode montar o orçamento ou fechar o pedido.' };
+          return { ok: true, salvo: contaLinha(c as ContaGirakids), ...(await andamento(c as ContaGirakids)), proximo: 'Login confirmado. Pode montar o orçamento ou fechar o pedido.' };
         }
-        if (acao === 'ver' && salvo && (await loginOk())) return { salvo: contaLinha(salvo), confirmado: true, proximo: 'Login JÁ confirmado (o cliente já disse ou já respondeu sim). NÃO pergunte o login de novo: siga com o pedido.' };
-        if (acao === 'ver' && salvo) return { salvo: contaLinha(salvo), pergunte: `Antes de tirar o pedido, pergunte: "seu login é ${loginDe(salvo)}?" Quando ele confirmar, chame acao=confirmar.` };
+        if (acao === 'ver' && salvo && (await loginOk())) return { salvo: contaLinha(salvo), confirmado: true, ...(await andamento(salvo)), proximo: 'Login JÁ confirmado (o cliente já disse ou já respondeu sim). NÃO pergunte o login de novo: siga com o pedido.' };
+        if (acao === 'ver' && salvo) return { salvo: contaLinha(salvo), ...(await andamento(salvo)), pergunte: `Antes de tirar o pedido, pergunte: "seu login é ${loginDe(salvo)}?" Quando ele confirmar, chame acao=confirmar.` };
         const termo = acao === 'buscar' ? (busca ?? '') : (ctx.contact.phone ?? '').replace(/\D/g, '').slice(-9);
         const contas = termo ? await buscarContaCliente(termo) : [];
         await setFact('contas_girakids', contas.slice(0, 8));
@@ -344,7 +349,7 @@ Dá para trocar a senha no site depois.`;
           : { contas: [], pergunte: 'Não achei conta pelo telefone. Peça o e-mail de login ou o CPF/CNPJ do cadastro no site (uma vez só) e busque com acao=buscar.' };
         if (contas.length === 1 && (await clienteJaDisse(contas[0]))) {
           await confirmarGk(contas[0]);
-          return { contas: contas.map(contaLinha), confirmado: true, proximo: 'O cliente já disse que é este cadastro: login confirmado. NÃO pergunte "seu cadastro é…?"; siga com o pedido.' };
+          return { contas: contas.map(contaLinha), confirmado: true, ...(await andamento(contas[0])), proximo: 'O cliente já disse que é este cadastro: login confirmado. NÃO pergunte "seu cadastro é…?"; siga com o pedido.' };
         }
         if (contas.length === 1 && acao === 'buscar') return { contas: contas.map(contaLinha), cliente_id: contas[0].id, pergunte: `Achei. Pergunte: "seu cadastro é ${contas[0].nome} (${loginDe(contas[0])})?" Com o sim, chame acao=confirmar com este cliente_id.` };
         return { contas: contas.slice(0, 8).map(contaLinha), pergunte: contas.length === 1 ? `Pergunte: "seu cadastro é ${contas[0].nome} (${loginDe(contas[0])})?"` : 'Pergunte qual é o cadastro dele, mostrando o nome e o login de cada um.' };
@@ -422,8 +427,9 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         pagamento: z.enum(['PIX_ONLINE', 'DEBITO_ONLINE', 'CREDITO_ONLINE']),
         parcelas: z.number().int().min(1).max(12).optional().describe('só no crédito: em quantas vezes o cliente quer pagar'),
         observacoes: z.string().max(500).optional(),
+        pedido_novo: z.boolean().optional().describe('true SÓ quando o cliente já tem pedido em andamento e confirmou que quer um pedido NOVO, além daquele'),
       }),
-      execute: wrap(ctx, 'girakids_orcamento', async ({ itens, cliente, entrega, pagamento, parcelas, observacoes }) => {
+      execute: wrap(ctx, 'girakids_orcamento', async ({ itens, cliente, entrega, pagamento, parcelas, observacoes, pedido_novo }) => {
         // o carrinho salvo e a fonte certa (a IA errava as quantidades refazendo o pedido de cabeca)
         const car = (facts().carrinho as Carrinho | undefined);
         if (!itens?.length) itens = car?.itens.map((i) => ({ produto: i.sku || i.produto, pacotes: i.pacotes })) ?? [];
@@ -431,6 +437,13 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         const conta = (ctx.contact.logins as any)?.girakids;
         if (!conta) return { erro: 'Antes do orçamento identifique o login do cliente: use login_cliente (sistema girakids, acao ver).' };
         if (!(await loginOk())) return { erro: `Antes do orçamento confirme o cadastro: pergunte "seu login é ${loginDe(conta)}?" e chame login_cliente acao confirmar.` };
+        // pedido ja lancado (pelo comercial ou pelo site) e ainda nao enviado: nao monta outro sem o cliente dizer que e novo
+        if (!pedido_novo) {
+          const abertos = await pedidosEmAndamento(conta).catch(() => []);
+          const meus = new Set(((facts().pedidos_girakids as any[]) ?? []).filter((p) => Date.now() - new Date(p.em).getTime() < 2 * 3600_000).map((p) => p.id));
+          const outros = abertos.filter((p) => !meus.has(p.id));
+          if (outros.length) return { erro: `Este cliente JÁ TEM pedido em andamento no sistema: ${outros.map(pedidoAndamentoLinha).join(' | ')}. NÃO monte outro. Se o que ele está pedindo é esse pedido, só confirme a situação (pago ou aguardando pagamento, e que vai ser separado/enviado), sem PIX novo; se faltar pagar ou ele tiver dúvida do pedido, use avisar_dono. Só se ele disser que quer um pedido NOVO, além desse, chame girakids_orcamento de novo com pedido_novo=true.` };
+        }
         // nome, documento e e-mail vem da conta confirmada (nunca de outra pessoa citada na conversa); endereco pode ser o novo que o cliente passou
         const r = await montarOrcamento({
           itens, entrega, pagamento, parcelas, observacoes, via: `WhatsApp ${ctx.thread.instance}`, clienteId: conta.id,

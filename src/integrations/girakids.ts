@@ -248,6 +248,37 @@ export async function cotarFrete(cep: string, itens: ItemPedido[]) {
 // ------------------------------------------------------------------ conta (login) do cliente no site
 export type ContaGirakids = { id: string; nome: string; email: string | null; documento: string | null; telefone: string | null; totalPedidos?: number };
 
+/**
+ * Pedidos do cliente em andamento no sistema (ultimos dias, nem cancelados nem enviados): o comercial pode ter
+ * lancado o pedido na mao (07/12, Glauco: pedido feito e pago, e a IA montou outro com outro PIX).
+ */
+export type PedidoAndamento = { id: string; numero: string; criado: string; total: number; pagamento: string; itens: string };
+export async function pedidosEmAndamento(conta: Pick<ContaGirakids, 'email' | 'documento'>, dias = 15): Promise<PedidoAndamento[]> {
+  const doc = (conta.documento ?? '').replace(/\D/g, '');
+  const email = conta.email && !/sememail/i.test(conta.email) ? conta.email.toLowerCase() : '';
+  if (!doc && !email) return [];
+  const inicio = new Date(Date.now() - dias * 86_400_000).toISOString().slice(0, 10);
+  // por e-mail e por documento (o documento pode estar gravado com pontuacao): junta os dois
+  const listas = await Promise.all([email, doc].filter(Boolean).map((b) =>
+    girakids<{ itens: any[] }>(`/pedidos?busca=${encodeURIComponent(b)}&inicio=${inicio}&limite=20`).then((x) => x.itens ?? [])));
+  const vistos = new Set<string>();
+  const r = { itens: listas.flat().filter((p) => !vistos.has(p.id) && !!vistos.add(p.id)) };
+  const FIN: Record<string, string> = { PAGO: 'pago', AGUARDANDO_PAGAMENTO: 'aguardando pagamento', ATRASADO: 'pagamento atrasado', PARCIAL: 'pago em parte' };
+  return (r.itens ?? [])
+    // a busca do site e por "contem": so os pedidos deste cadastro mesmo
+    .filter((p) => (doc && String(p.documento ?? '').replace(/\D/g, '') === doc) || (email && String(p.clienteEmail ?? '').toLowerCase() === email))
+    .filter((p) => p.statusVendas !== 'CANCELADO' && p.statusExpedicao !== 'EXPEDIDO')
+    .map((p) => ({
+      id: p.id,
+      numero: String(p.numeroFormatado ?? p.numero),
+      criado: new Date(p.createdAt).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit' }),
+      total: Number(p.total),
+      pagamento: FIN[p.statusFinanceiroEfetivo ?? p.statusFinanceiro] ?? String(p.statusFinanceiroEfetivo ?? p.statusFinanceiro ?? '').toLowerCase(),
+      itens: (p.itens ?? []).map((i: any) => `${i.quantidade} pct ${i.nome ?? 'item'}`).join(', '),
+    }));
+}
+export const pedidoAndamentoLinha = (p: PedidoAndamento) => `pedido de ${p.criado} · ${brl(p.total)} · ${p.pagamento} · ${p.itens}`;
+
 /** Procura a conta do cliente no site (por e-mail, CPF/CNPJ, nome ou telefone). */
 export async function buscarContaCliente(busca: string): Promise<ContaGirakids[]> {
   const b = busca.trim();
