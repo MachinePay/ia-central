@@ -65,6 +65,22 @@ async function approval(ctx: ToolCtx, action: ApprovalAction, payload: Record<st
 const company = (ctx: ToolCtx, slug?: string | null) =>
   ctx.companies.find((c) => c.slug === (slug ?? ctx.thread.company_slug)) ?? (ctx.companies.length === 1 ? ctx.companies[0] : undefined);
 
+/**
+ * O cliente mandou comprovante (ou disse que ja pagou) nas ultimas 72 h e nenhum pedido feito pela IA explica esse
+ * pagamento (pedido criado antes dele)? Entao pagou o que o comercial combinou na mao: novo pedido + PIX = pagar 2 vezes
+ * (07/12, Glauco: pagou R$ 887,71 na chave PIX e o Joao gerou o pedido 70402 com outro PIX do mesmo valor).
+ */
+export async function pagouSemPedidoDaIa(threadId: string, pedidosEm: string[]): Promise<{ valor?: string } | undefined> {
+  const r = await one<{ content: string; created_at: Date }>(
+    `SELECT content, created_at FROM messages WHERE thread_id = $1 AND direction = 'INBOUND' AND created_at > now() - interval '72 hours'
+        AND (content ~* '\\[Imagem:[^\\]]{0,40}comprovante' OR content ~* '(j[aá] (fiz o |foi feito o )?pag(uei|o)|pix j[aá] (foi )?(feito|pago)|j[aá] fiz o pix|j[aá] transferi)')
+      ORDER BY created_at DESC LIMIT 1`, [threadId],
+  );
+  if (!r) return undefined;
+  if (pedidosEm.some((em) => new Date(em).getTime() < new Date(r.created_at).getTime())) return undefined;
+  return { valor: r.content.match(/R\$\s?[\d.]+,\d{2}/)?.[0] };
+}
+
 // ------------------------------------------------------------------ tools compartilhadas
 function shared(ctx: ToolCtx): ToolSet {
   return {
@@ -76,6 +92,7 @@ function shared(ctx: ToolCtx): ToolSet {
         return {
           produtos: r.produtos.slice(0, 15).map(produtoLinha),
           total: r.total,
+          parecidos: r.parecidos ? 'O cliente não escreveu o nome exato: estes são os mais parecidos, do mais provável para o menos. Se o primeiro bate com o que ele quer, siga com ele; se ficar entre dois ou três, mostre esses com o preço e pergunte qual é.' : undefined,
           categorias: !busca && !categoria ? (r.categorias ?? []).map((c: any) => c.nome ?? c.categoria) : undefined,
           loja: `${LOJA_URL}/catalogo`,
           como_pedir: COMO_PEDIR,
@@ -453,6 +470,8 @@ Volta o resumo com o total já com a taxa e "opcoes_pagamento" (o total no PIX, 
         if (!id) return { erro: 'Não há orçamento nesta conversa. Monte um com girakids_orcamento.' };
         if (!(await loginOk())) { const c = (ctx.contact.logins as any)?.girakids; return { erro: `Antes de tirar o pedido pergunte "seu login é ${c ? loginDe(c) : '(peça o login)'}?" e confirme com login_cliente (acao confirmar).` }; }
         if (!orcamento_id && facts().orcamento_girakids_conta && facts().orcamento_girakids_conta !== confirmadoGk()) return { erro: 'Esse orçamento foi feito em outro cadastro. Monte o orçamento de novo (girakids_orcamento) com o login confirmado.' };
+        const pago = await pagouSemPedidoDaIa(ctx.thread.id, ((facts().pedidos_girakids as any[]) ?? []).map((p) => p.em));
+        if (pago) return { erro: `O cliente JÁ PAGOU (mandou comprovante${pago.valor ? ` de ${pago.valor}` : ''}) antes de existir pedido feito por você: NÃO gere pedido nem outro PIX, ele pagaria duas vezes. Diga só que recebeu o pagamento e que o pedido já vai ser separado (sem código da transação) e use avisar_dono para o comercial lançar o pedido já pago, com os itens e o endereço.` };
         const r = await fecharPedido(id, { cliente: (ctx.contact.logins as any)?.girakids?.nome ?? ctx.contact.name ?? ctx.contact.phone ?? undefined, instance: ctx.thread.instance, telefone: ctx.thread.channel === 'WHATSAPP' ? ctx.contact.phone ?? undefined : undefined, threadId: ctx.thread.id, pix });
         // guarda os pedidos feitos nesta conversa: so esses a IA pode cancelar
         await setFact('pedidos_girakids', [...((facts().pedidos_girakids as any[]) ?? []), { id: r.pedido.id, numero: r.pedido.numero, em: new Date().toISOString(), pago: false, lembrado: false }].slice(-5));

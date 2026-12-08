@@ -156,10 +156,34 @@ export function semFraseRepetida(text: string): string {
   return paras.join('\n\n') || text;
 }
 
+/**
+ * Jeito do comercial (08/12, conversa do Glauco): o comercial manda uma linha por ideia ("Temos sim meu amigo!",
+ * "Só um minutinho"); o Joao mandava 4 paragrafos com "Perfeito" no comeco, "Vou dar uma averiguada, só um instante"
+ * no meio e "Fico à disposição" no fim de toda mensagem, e repetia o codigo da transacao do PIX.
+ */
+export function jeitoComercial(text: string, ultimasNossas: string[] = []): string {
+  const frases = (p: string) => p.split(/(?<=[.!?])\s+/);
+  const vazio = (f: string) => /^\s*(fico (a|à) (sua )?disposi[cç][aã]o|qualquer (coisa|d[uú]vida),? (é|e) s[oó] (me )?chamar)[.!]*\s*$/i.test(f);
+  const enchimento = (f: string) => /^\s*vou dar uma averiguada,? s[oó] um instante[.!]*\s*$/i.test(f);
+  let paras = text.replace(/\s+—\s+/g, ', ').replace(/—/g, ', ')
+    .replace(/,?\s*(c[oó]digo|id|e2e)( da transa[cç][aã]o)?:?\s*E\d{8}\w{15,}/gi, '')
+    .split(/\n\s*\n/).map((p) => frases(p).filter((f) => !vazio(f)).join(' ').trim()).filter(Boolean);
+  const temConteudo = paras.some((p) => !enchimento(p) && p.length > 25);
+  if (temConteudo) paras = paras.map((p) => frases(p).filter((f) => !enchimento(f)).join(' ').trim()).filter(Boolean);
+  else paras = paras.map((p) => (enchimento(p) ? 'Só um minutinho' : p));
+  // "Perfeito" abrindo toda mensagem: so se a ultima nossa nao abriu assim
+  if (ultimasNossas.slice(-3).some((m) => /^\s*perfeito\b/i.test(m)) && paras.length) {
+    const sem = paras[0].replace(/^\s*perfeito\b[,.!]?\s*(obrigad[oa]\b[,.!]?\s*)?(senhor\b[,.!]?\s*)?/i, '').trim();
+    if (sem) paras[0] = sem.charAt(0).toUpperCase() + sem.slice(1); else if (paras.length > 1) paras.shift();
+  }
+  return paras.join('\n\n').trim() || text;
+}
+
 const ITENS: Array<[string, RegExp]> = [
   ['CPF', /\bcpf\b/], ['CNPJ', /\bcnpj\b/], ['e-mail', /\be-?mail\b/], ['CEP', /\bcep\b/], ['endereço', /\bendere[cç]o\b/],
   ['comprovante', /\b(comprovante|print)\b/], ['nome completo', /\bnome completo\b/], ['horário', /\bhor[aá]rio\b/],
   ['final do cartão', /\b(final|[uú]ltimos (4 )?d[ií]gitos) do cart[aã]o\b/], ['número da máquina', /\bn[uú]mero da (m[aá]quina|poltrona)\b/],
+  ['envio ou retirada', /\b(retirada ou (o )?envio|envio ou (a )?retirada|retirar ou (receber|enviar)|prefere (o )?(envio|retirar|retirada))\b/],
 ];
 const PEDE = /(\bme (passa|passe|manda|mande|envia|envie|informa|informe|confirma|confirme|fala)\b|\bpreciso d[oa]?s?\b|\bpode(ria)? (me )?(mandar|passar|enviar|informar|confirmar)\b|\bmanda pra mim\b|\?)/i;
 /** O que a mensagem pede ao cliente (CPF, comprovante, endereco...). */
@@ -247,10 +271,18 @@ export async function checkOutput(o: {
   clientTexts?: string[];
   /** venda: preco so vale se estiver aqui (saidas de ferramenta das ultimas 2 h + o que o cliente escreveu) */
   precoFontes?: string[];
+  /** comercial (Joao): jeito curto do comercial; ultimas = nossas ultimas mensagens nesta conversa */
+  comercial?: { ultimas: string[] };
 }): Promise<OutputCheck> {
   const issues: string[] = [];
   if (o.alreadyGreeted) o.text = semCumprimentoRepetido(o.text);
   o.text = semFraseRepetida(o.text);
+  if (o.comercial) {
+    o.text = jeitoComercial(o.text, o.comercial.ultimas);
+    // tamanho do comercial: uma ideia por mensagem. Lista de produtos/precos e resumo de pedido nao contam
+    const prosa = o.text.split(/\n\s*\n/).filter((p) => !/R\$\s?\d/.test(p));
+    if (prosa.length > 3 || prosa.join(' ').length > 420) issues.push('está longo e com cara de robô: o comercial escreve curto, uma ideia por mensagem ("Temos sim meu amigo!", "Só um minutinho", "Qual será o pedido?"). Deixe no máximo 2 mensagens curtas: responda só o que o cliente perguntou agora e faça no máximo 1 pergunta. Sem "Perfeito", sem "Fico à disposição", sem explicação a mais. Mantenha os valores e produtos que estiverem na mensagem');
+  }
   if (o.personaName) {
     const meu = nrm(o.personaName.split(/\s+/)[0]);
     const outros = nomesApresentados(o.text).filter((n) => nrm(n) !== meu);
@@ -271,7 +303,7 @@ export async function checkOutput(o: {
   if (CLAIMS_HUMAN.test(o.text)) issues.push('nega ser IA: se perguntaram, diga com leveza que usa um assistente para responder rápido e que a pessoa acompanha tudo');
   // humano substituto: so fala de "assistente" quando o cliente perguntou se e robo
   if (!o.clientAskedBot && SELF_AS_BOT.test(o.text)) issues.push('se apresenta como assistente/robô sem o cliente perguntar: escreva em primeira pessoa como a própria pessoa, sem mencionar assistente');
-  if (!o.didAction && PROMISES_ACTION.test(o.text)) issues.push('promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: "vou dar uma averiguada, so um instante"');
+  if (!o.didAction && PROMISES_ACTION.test(o.text)) issues.push(`promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: ${o.comercial ? '"só um minutinho, vou verificar"' : '"vou dar uma averiguada, so um instante"'}`);
   if (confirmsAgenda(o.text)) issues.push('confirma, oferece ou combina horário, dia, reunião, visita ou presença: isso só a pessoa de verdade decide. Tire TODO horário, dia e confirmação de presença e diga só que vai ver e já fala (ex.: "vou ver aqui e ja te falo"). Não ofereça nenhum horário');
   if (/\b(olhada remota|acesso remoto|remotamente|conex[aã]o remota|reinici(o|ar) remot)/i.test(o.text)) issues.push('oferece acesso/olhada remota, que você não consegue fazer: troque por "vou ver aqui e te falo"');
   if (!o.intimateAllowed && INTIMATE_RE.test(o.text)) issues.push('usa apelido ou carinho (amor, bb...) com quem você não trata assim: fale do seu jeito geral, sem apelidos');
@@ -317,7 +349,8 @@ export async function checkOutput(o: {
         }),
       );
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
-      const fixed = semSku(limparInvisiveis(r.text).trim());
+      const limpo = semSku(limparInvisiveis(r.text).trim());
+      const fixed = o.comercial ? jeitoComercial(limpo, o.comercial.ultimas) : limpo;
       if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed) || compatibilidadeSemFonte(fixed, fontesCompat).length
         || (o.precoFontes && precosSemFonte(fixed, o.precoFontes).length)) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia

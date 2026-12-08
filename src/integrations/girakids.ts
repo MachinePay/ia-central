@@ -1,4 +1,5 @@
 import { env } from '../lib/env.js';
+import { buscaParecida, normBusca } from './busca.js';
 
 /**
  * Girakids (loja de brinquedos no atacado): catalogo publico (precos, pacotes, estoque) para todas as IAs
@@ -22,28 +23,50 @@ export const COMO_PEDIR = [
   'Se preferir, o comercial monta o pedido pelo WhatsApp: precisa dos produtos e quantidades em pacotes, CPF/CNPJ, endereço ou retirada e a forma de pagamento.',
 ].join('\n');
 
-/** Busca no catalogo; se a frase inteira nao achar nada, tenta com menos palavras (o site procura a frase exata). */
-type Catalogo = { produtos: GkProduto[]; total: number; paginas: number; categorias?: Array<{ categoria: string; total: number }> };
+/** Busca no catalogo: por semelhanca no catalogo inteiro (o cliente nao fala o nome certinho); se o site nao responder, a busca do site. */
+type Catalogo = { produtos: GkProduto[]; total: number; paginas: number; categorias?: Array<{ categoria: string; total: number }>; parecidos?: boolean; pontos?: number[] };
 export async function catalogo(o: { busca?: string; categoria?: string; pagina?: number }): Promise<Catalogo> {
   if (!o.busca) return catalogoBruto(o);
-  // o site guarda "Machine Pay" separado: "machinepay" junto nao achava nada
-  const busca0 = o.busca.replace(/machine\s*pay/gi, 'machine pay').replace(/machine\s*coin/gi, 'machine coin').replace(/compact\s*pay/gi, 'compact pay').replace(/smart\s*pro/gi, 'smart pro');
-  o = { ...o, busca: busca0 };
-  const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const palavras = norm(busca0).replace(/[^\w\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !/^(de|da|do|com|para|pct|pacote|pacotes|unidade|unidades)$/.test(w));
-  // palavra que da nome ao produto (pokemon, minecraft, bolinha...): o resultado tem que conter ela
-  const chave = palavras.find((w) => !/^\d+$/.test(w) && !/^(polegada|polegadas|capsula|capsulas|brinquedo|brinquedos|mm)$/.test(w)) ?? palavras[0];
-  const bate = (p: GkProduto) => !chave || norm(`${p.nome} ${p.descricao ?? ''} ${p.categoria} ${p.sku}`).includes(chave);
-  const tentativas = [o.busca, palavras.slice(0, 3).join(' '), palavras.slice(0, 2).join(' '), chave].filter((t, i, a) => t && a.indexOf(t) === i);
-  let ultimo: Awaited<ReturnType<typeof catalogoBruto>> | undefined;
-  for (const busca of tentativas) {
-    const r = await catalogoBruto({ ...o, busca });
-    ultimo = r;
-    const pontos = (p: GkProduto) => { const t = norm(`${p.nome} ${p.descricao ?? ''} ${p.categoria}`); return palavras.filter((w) => t.includes(w)).length + (p.disponivel ? 0.5 : 0); };
-    const ok = r.produtos.filter(bate).sort((a, b) => pontos(b) - pontos(a));
-    if (ok.length) return { ...r, produtos: ok, total: ok.length };
+  const todos = await catalogoInteiro().catch(() => undefined);
+  if (todos?.length) {
+    const base = o.categoria ? todos.filter((p) => normBusca(p.categoria) === normBusca(o.categoria!)) : todos;
+    const r = buscaParecida(base, o.busca);
+    if (r.produtos.length) return { produtos: r.produtos, total: r.produtos.length, paginas: 1, parecidos: !r.exato, pontos: r.pontos };
   }
-  return { ...(ultimo as any), produtos: [], total: 0 };
+  return catalogoPeloSite(o.busca, o);
+}
+
+// catalogo inteiro (166 produtos, 2 paginas de 100) por 60 s: preco sempre fresco, sem bater no site a cada palavra
+let inteiro: { at: number; produtos: GkProduto[] } | undefined;
+async function catalogoInteiro(): Promise<GkProduto[]> {
+  if (inteiro && Date.now() - inteiro.at < 60_000) return inteiro.produtos;
+  const produtos: GkProduto[] = [];
+  for (let pagina = 1; pagina <= 10; pagina++) {
+    const u = new URL(`${BASE()}/catalogo`);
+    u.searchParams.set('limite', '100');
+    u.searchParams.set('pagina', String(pagina));
+    const r = await fetch(u, { signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`catálogo Girakids respondeu ${r.status}`);
+    const j = (await r.json()) as { produtos: GkProduto[]; paginas: number };
+    produtos.push(...j.produtos);
+    if (pagina >= (j.paginas || 1)) break;
+  }
+  inteiro = { at: Date.now(), produtos };
+  return produtos;
+}
+
+/** Busca do proprio site (frase exata); se nao achar, tenta com menos palavras. Reserva para quando o catalogo inteiro falha. */
+async function catalogoPeloSite(busca: string, o: { categoria?: string; pagina?: number }): Promise<Catalogo> {
+  const busca0 = normBusca(busca);
+  const palavras = busca0.split(/\s+/).filter((w) => w.length > 1 && !/^(de|da|do|com|para|pct|pacote|pacotes|unidade|unidades)$/.test(w));
+  const tentativas = [busca, palavras.slice(0, 3).join(' '), palavras.slice(0, 2).join(' '), palavras[0]].filter((t, i, a) => t && a.indexOf(t) === i);
+  let ultimo: Catalogo | undefined;
+  for (const t of tentativas) {
+    const r = await catalogoBruto({ ...o, busca: t });
+    ultimo = r;
+    if (r.produtos.length) return r;
+  }
+  return { ...(ultimo as Catalogo), produtos: [], total: 0 };
 }
 
 async function catalogoBruto(o: { busca?: string; categoria?: string; pagina?: number }) {
@@ -124,6 +147,8 @@ export async function acharProduto(ref: string): Promise<GkProduto | { varios: s
     const all = r.produtos.filter((p) => words.every((w) => hay(p).includes(w)));
     if (all.length === 1) return all[0];
     if (r.produtos.length === 1) return r.produtos[0];
+    // busca por semelhanca: o primeiro bem a frente do segundo e o produto ("Capsula 2 polegadas Minions" = o encapsulado, nao o mostruario)
+    if (r.pontos && r.pontos.length > 1 && r.pontos[0] >= r.pontos[1] * 1.25) return r.produtos[0];
     if (!varios && r.produtos.length > 1) varios = r.produtos.slice(0, 8).map(produtoLinha);
   }
   return varios ? { varios } : undefined;

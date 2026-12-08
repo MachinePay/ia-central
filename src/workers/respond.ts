@@ -262,6 +262,9 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
       && !/PEDIMOS A COMPREENS/i.test(m.content) && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000).flatMap((m) => itensPedidos(m.content)))],
     // venda: preco so do site/ferramenta consultado agora (ou nas ultimas 2 h) e do que o cliente escreveu; nunca da base
     precoFontes: agent === 'JOAO' ? await fontesDePrecoDaConversa(threadId, result?.ctx.log ?? [], pack) : undefined,
+    comercial: agent === 'JOAO' && thread.channel === 'WHATSAPP'
+      ? { ultimas: pack.recent.filter((m) => m.direction === 'OUTBOUND' && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000).map((m) => m.content) }
+      : undefined,
   });
   if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
