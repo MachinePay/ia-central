@@ -25,13 +25,25 @@ const PROMISES_ACTION = new RegExp(
  * Agenda/presenca: "estou sim", "posso 9:00 ou 14:00", "pode vir amanha", "fica marcado"... So a pessoa de verdade decide.
  * Precisa de um compromisso E de um contexto de dia/hora/reuniao (pergunta de horario de pagamento nao entra).
  */
-const AGENDA_COMMIT = /\b(posso|pode ser|consigo|estarei|vou estar|estou (sim|a[ií]|aqui|na (empresa|loja))|t[oô] (sim|a[ií]|aqui|na (empresa|loja))|te espero|pode (vir|passar)|vem (aqui|amanh)|fica(mos)? (marcad|combinad)|marcad[oa]|agendad[oa]|combinad[oa]|qual (vc|voc[eê]) prefere|melhor pra (vc|voc[eê]))/i;
+const AGENDA_COMMIT = /\b(por volta d[aeo]s?|separad[oa]s? (pra|para)|deixo separad|mantemos|posso|pode ser|consigo|estarei|vou estar|estou (sim|a[ií]|aqui|na (empresa|loja))|t[oô] (sim|a[ií]|aqui|na (empresa|loja))|te espero|pode (vir|passar)|vem (aqui|amanh)|fica(mos)? (marcad|combinad)|marcad[oa]|agendad[oa]|combinad[oa]|qual (vc|voc[eê]) prefere|melhor pra (vc|voc[eê]))/i;
 const AGENDA_CONTEXT = /(\b\d{1,2}\s?(:\d{2}|h\d{0,2}\b|horas?\b)|\b(amanh[aã]|hoje [àa] (tarde|noite)|de manh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|semana que vem|reuni[aã]o|visita|agend|marc(ar|ado|amos)|hor[aá]rio|na empresa|no escrit[oó]rio|aqui na loja|dispon[ií]vel))/i;
 // frases sobre um pagamento ja feito ("pagou R$ 6 as 02:49", "nao consigo liberar sem o comprovante") nao sao agenda:
 // no suporte elas viravam alarme falso e a resposta era reescrita (teste do Leo, 04/12)
 const PAGAMENTO = /comprovante|pagamento|pagou|paguei|pago\b|pix|cart[aã]o|d[eé]bito|cr[eé]dito|ficha|R\$|liberar|libera[cç][aã]o|trocadora|totem|extrato/i;
 const semPagamento = (t: string) => t.split(/(?<=[.!?\n])\s*/).filter((s) => !PAGAMENTO.test(s)).join(' ');
-export const confirmsAgenda = (t: string) => { const s = semPagamento(t); return AGENDA_COMMIT.test(s) && AGENDA_CONTEXT.test(s); };
+/**
+ * Combina dia/hora/visita? Dia ou hora que o PROPRIO cliente falou pode ser repetido ("retirada na quinta" quando ele
+ * pediu quinta): so conta o que ele nao disse (08/12, Fernando: pediu "quinta-feira", a trava barrou 6 respostas e a
+ * ultima ficou sem sair; o "13:30" inventado continua barrado).
+ */
+export const confirmsAgenda = (t: string, clientTexts: string[] = []) => {
+  const s = semPagamento(t);
+  if (!AGENDA_COMMIT.test(s)) return false;
+  const disse = nrmAg(clientTexts.join(' | '));
+  const ctx = new RegExp(AGENDA_CONTEXT.source, 'gi');
+  return [...s.matchAll(ctx)].some((m) => !disse.includes(nrmAg(m[0]).replace(/\s+/g, ' ').trim()));
+};
+const nrmAg = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 const SELF_AS_BOT =/\b(assistente (do|da|de|virtual)|sou (o|a|um|uma) (assistente|bot|rob[oô]|ia)|atendimento autom[aá]tico|agente virtual)\b/i;
 export const ASKS_BOT = /\b(rob[oô]|bot|\bia\b|intelig[eê]ncia artificial|chat ?gpt|autom[aá]tic|é (uma )?pessoa|é gente|é humano)\b/i;
@@ -164,7 +176,7 @@ export function semFraseRepetida(text: string): string {
 export function jeitoComercial(text: string, ultimasNossas: string[] = []): string {
   const frases = (p: string) => p.split(/(?<=[.!?])\s+/);
   const vazio = (f: string) => /^\s*(fico (a|à) (sua )?disposi[cç][aã]o|qualquer (coisa|d[uú]vida),? (é|e) s[oó] (me )?chamar)[.!]*\s*$/i.test(f);
-  const enchimento = (f: string) => /^\s*vou dar uma averiguada,? s[oó] um instante[.!]*\s*$/i.test(f);
+  const enchimento = (f: string) => /^\s*(vou dar uma averiguada,? s[oó] um instante|vou ver aqui e j[aá] te falo|vou verificar aqui e j[aá] te (falo|retorno))[.!]*\s*$/i.test(f);
   let paras = text.replace(/\s+—\s+/g, ', ').replace(/—/g, ', ')
     .replace(/,?\s*(c[oó]digo|id|e2e)( da transa[cç][aã]o)?:?\s*E\d{8}\w{15,}/gi, '')
     .split(/\n\s*\n/).map((p) => frases(p).filter((f) => !vazio(f)).join(' ').trim()).filter(Boolean);
@@ -177,6 +189,25 @@ export function jeitoComercial(text: string, ultimasNossas: string[] = []): stri
     if (sem) paras[0] = sem.charAt(0).toUpperCase() + sem.slice(1); else if (paras.length > 1) paras.shift();
   }
   return paras.join('\n\n').trim() || text;
+}
+
+/** Codigo do sistema nunca sai para o cliente ("Retirada = RETIRAR_LOCAL", "PIX_ONLINE"): vira palavra normal. */
+const CODIGOS: Array<[RegExp, string]> = [
+  [/\bRETIRAR_LOCAL\b/g, 'retirada na loja'], [/\bPIX_ONLINE\b/g, 'PIX'], [/\bDEBITO_ONLINE\b/g, 'cartão de débito'],
+  [/\bCREDITO_ONLINE\b/g, 'cartão de crédito'], [/\bA_DEFINIR\b/g, 'a combinar'], [/\bTRANSPORTADORA\b/g, 'transportadora'],
+  [/\bAGUARDANDO_PAGAMENTO\b/g, 'aguardando pagamento'],
+];
+export function semCodigoInterno(t: string): string {
+  let out = t;
+  for (const [re, w] of CODIGOS) out = out.replace(re, w);
+  return out;
+}
+
+/** Condicao, beneficio ou excecao que ninguem autorizou ("se sobrar, a gente credita na proxima compra"). Passar para a equipe ver nao conta. */
+export function beneficioInventado(t: string): string[] {
+  return t.split(/(?<=[.!?])\s+|\n+/).filter((f) =>
+    /(\b(credit\w*|abat\w*|desconto|brinde|cortesia|b[oô]nus)\b[^.!?\n]{0,60}\bpr[oó]xim[ao]s?\b|\bflexibiliz\w*|\bexce[cç][aã]o\b|\bfracion\w*|\bmeio pacote\b|\bpacote aberto\b)/i.test(f)
+    && !/\b(ver com|vou ver|deixo com|passo pr[ao]|pessoal|comercial|equipe|tentar|consultar|confirmar com|n[aã]o (d[aá]|consigo|tem como))\b/i.test(f));
 }
 
 const ITENS: Array<[string, RegExp]> = [
@@ -277,6 +308,7 @@ export async function checkOutput(o: {
   const issues: string[] = [];
   if (o.alreadyGreeted) o.text = semCumprimentoRepetido(o.text);
   o.text = semFraseRepetida(o.text);
+  o.text = semCodigoInterno(o.text);
   if (o.comercial) {
     o.text = jeitoComercial(o.text, o.comercial.ultimas);
     // tamanho do comercial: uma ideia por mensagem. Lista de produtos/precos e resumo de pedido nao contam
@@ -303,8 +335,11 @@ export async function checkOutput(o: {
   if (CLAIMS_HUMAN.test(o.text)) issues.push('nega ser IA: se perguntaram, diga com leveza que usa um assistente para responder rápido e que a pessoa acompanha tudo');
   // humano substituto: so fala de "assistente" quando o cliente perguntou se e robo
   if (!o.clientAskedBot && SELF_AS_BOT.test(o.text)) issues.push('se apresenta como assistente/robô sem o cliente perguntar: escreva em primeira pessoa como a própria pessoa, sem mencionar assistente');
+  const beneficio = beneficioInventado(o.text);
+  if (beneficio.length) issues.push(`oferece condição, benefício ou exceção que ninguém autorizou ("${beneficio.join('" / "').slice(0, 200)}"): tire isso. Se o cliente pediu uma exceção, diga só uma vez que vai ver com o pessoal`);
+  if (!o.didAction && /\b(segue (o |seu )?pedido|pedido (j[aá] )?(lan[cç]ado|gerado|feito|confirmado)|(j[aá] )?(iremos|vamos|vou) lan[cç]ar o pedido)\b/i.test(o.text)) issues.push('diz que o pedido foi feito, lançado ou que "segue o pedido", mas nenhum pedido foi feito pela ferramenta: tire isso. Fale só do que foi combinado e o que falta para fechar');
   if (!o.didAction && PROMISES_ACTION.test(o.text)) issues.push(`promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: ${o.comercial ? '"só um minutinho, vou verificar"' : '"vou dar uma averiguada, so um instante"'}`);
-  if (confirmsAgenda(o.text)) issues.push('confirma, oferece ou combina horário, dia, reunião, visita ou presença: isso só a pessoa de verdade decide. Tire TODO horário, dia e confirmação de presença e diga só que vai ver e já fala (ex.: "vou ver aqui e ja te falo"). Não ofereça nenhum horário');
+  if (confirmsAgenda(o.text, o.clientTexts)) issues.push(`confirma, oferece ou combina horário, dia, reunião, visita ou presença que o cliente NÃO pediu: isso só a pessoa de verdade decide. Tire esse horário/dia (o que o próprio cliente pediu pode ficar) sem pôr outro no lugar${o.comercial ? '' : ' e diga só que vai ver e já fala (ex.: "vou ver aqui e ja te falo")'}. Não ofereça nenhum horário`);
   if (/\b(olhada remota|acesso remoto|remotamente|conex[aã]o remota|reinici(o|ar) remot)/i.test(o.text)) issues.push('oferece acesso/olhada remota, que você não consegue fazer: troque por "vou ver aqui e te falo"');
   if (!o.intimateAllowed && INTIMATE_RE.test(o.text)) issues.push('usa apelido ou carinho (amor, bb...) com quem você não trata assim: fale do seu jeito geral, sem apelidos');
   if (o.channel === 'WHATSAPP' && /^\s*[•\-*]\s/m.test(o.text)) issues.push('tem lista com marcadores: escreva em frases normais, como no WhatsApp');
@@ -351,7 +386,7 @@ export async function checkOutput(o: {
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       const limpo = semSku(limparInvisiveis(r.text).trim());
       const fixed = o.comercial ? jeitoComercial(limpo, o.comercial.ultimas) : limpo;
-      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed) || compatibilidadeSemFonte(fixed, fontesCompat).length
+      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed, o.clientTexts) || compatibilidadeSemFonte(fixed, fontesCompat).length
         || (o.precoFontes && precosSemFonte(fixed, o.precoFontes).length)) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
       if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };

@@ -266,12 +266,16 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
       ? { ultimas: pack.recent.filter((m) => m.direction === 'OUTBOUND' && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000).map((m) => m.content) }
       : undefined,
   });
-  if (confirmsAgenda(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
+  if (confirmsAgenda(reply, [...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText]) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
     await notifyGabriel(`📅 ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} (número ${thread.instance}) quer marcar horário ou saber se você vai estar: "${pack.blockText.slice(0, 300)}". A IA não confirmou nada, só disse que vai ver. Responda você (ou me diga o que responder).`, thread.instance).catch(() => undefined);
   }
   if (check.blocked) {
-    await notifyGabriel(`🛑 Resposta bloqueada pelo verificador (${agent}) para ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email}: ${check.issues.join('; ')}\n\nRascunho: ${reply}`, thread.instance).catch(() => undefined);
+    // o cliente nunca fica no vacuo (08/12, Fernando: "Pode ser via Pix" ficou sem resposta a noite toda): sai uma
+    // frase neutra, sem prometer nada, e o dono recebe o rascunho barrado para responder de verdade
+    const neutra = thread.channel === 'WHATSAPP' && agent !== 'LEO' ? 'Certo! Vou confirmar aqui e já te retorno.' : undefined;
+    if (neutra) await deliver({ thread, agent, text: neutra, lastInboundId: lastSeen, tag: 'neutra' }).catch(() => undefined);
+    await notifyGabriel(`🛑 Resposta bloqueada pelo verificador (${agent}) para ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email}: ${check.issues.join('; ')}\n\nRascunho: ${reply}${neutra ? `\n\nO cliente recebeu só: "${neutra}". Responda você.` : ''}`, thread.instance).catch(() => undefined);
     await saveRun(threadId, runLog(agent, result, { ...(routeLog as object), guard: check.issues }, started, 'ESCALATED', reply));
     return;
   }

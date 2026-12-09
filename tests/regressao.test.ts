@@ -94,4 +94,4 @@ test('mensagem automatica do WhatsApp Business nao silencia a IA', async () => {
   assert.equal(await isAutoReply(id, 'Telefone do nosso suporte :(11)91016-9732 atendimento de seg a sex das 9:00 às 18:00.'), true);
   assert.equal(await isAutoReply(id, 'Boa tarde, tudo bem?'), false);
   assert.equal(await isAutoReply(id, 'Segue link para pagamento'), false);
-});
+}, 30_000); // importa o takeover (redis, banco): lento quando todos os testes rodam juntos
