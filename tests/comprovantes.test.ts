@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contaNaConversa, escolherPedido, pedidoDoLink, valorDoComprovante } from '../src/workers/comprovantes.js';
+import { contaNaConversa, escolherPedido, pedidoDoLink, pedidoPeloValor, valorDoComprovante } from '../src/workers/comprovantes.js';
 
 describe('comprovante -> pedido', () => {
   it('lê o valor do comprovante', () => {
@@ -18,6 +18,15 @@ describe('comprovante -> pedido', () => {
     expect(contaNaConversa(['CEP 60135280', '118.401.197-48'])).toEqual({ documento: '11840119748', email: undefined });
     expect(contaNaConversa(['meu email é Fulano@Gmail.com'])).toEqual({ documento: undefined, email: 'fulano@gmail.com' });
     expect(contaNaConversa(['CEP 60135280']).documento).toBeUndefined();
+  });
+
+  it('acha pelo valor exato; empate só pelo nome', () => {
+    const ps = [{ id: '1', total: '1681.18', clienteNome: 'Emerson Acosta' }, { id: '2', total: '230.00', clienteNome: 'Thiago Lima' }, { id: '3', total: '230.00', clienteNome: 'Maria Souza' }];
+    expect(pedidoPeloValor(ps, 1681.18, 'EMERSON ACOSTA')?.id).toBe('1');
+    expect(pedidoPeloValor(ps, 1681.18, null)?.id).toBe('1');
+    expect(pedidoPeloValor(ps, 230, 'Thiago')?.id).toBe('2');
+    expect(pedidoPeloValor(ps, 230, 'Fulano')).toBeUndefined();
+    expect(pedidoPeloValor(ps, 1681.19, null)).toBeUndefined();
   });
 
   it('escolhe o pedido de valor igual ao comprovante', () => {

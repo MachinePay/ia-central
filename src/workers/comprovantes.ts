@@ -44,14 +44,14 @@ export function escolherPedido<T extends { total: number }>(pedidos: T[], valor?
   return pedidos.length === 1 ? pedidos[0] : undefined;
 }
 
-type Msg = { id: string; thread_id: string; contact_id: string | null; instance: string; content: string; created_at: Date; logins: any; facts: any };
+type Msg = { id: string; thread_id: string; contact_id: string | null; instance: string; content: string; created_at: Date; logins: any; facts: any; nome?: string | null };
 
 /** Numeros do comercial da Girakids (persona Joao): tudo o que chega neles conta, quem quer que esteja atendendo. */
 const numerosComercial = () => [...instanceRoles().keys()].filter((i) => /^jo[aã]o/i.test(personaFor(i).name));
 
 export async function registrarComprovantes(): Promise<number> {
   const novos = await q<Msg>(
-    `SELECT m.id, m.thread_id, t.contact_id, t.instance, m.content, m.created_at, c.logins, t.facts
+    `SELECT m.id, m.thread_id, t.contact_id, t.instance, m.content, m.created_at, c.logins, t.facts, c.name nome
        FROM messages m JOIN threads t ON t.id = m.thread_id LEFT JOIN contacts c ON c.id = t.contact_id
       WHERE m.direction = 'INBOUND' AND t.channel = 'WHATSAPP' AND m.created_at > now() - interval '3 days'
         AND (t.instance = ANY($1::text[]) OR t.company_slug = 'girakids' OR t.facts ? 'pedidos_girakids')
@@ -78,7 +78,46 @@ export async function registrarComprovantes(): Promise<number> {
     );
     n++;
   }
+  // pedido lancado depois do comprovante (a equipe recebe e so entao lanca): tenta de novo os nao achados, 1x por hora
+  if (new Date().getMinutes() < 5) await tentarDeNovo().catch((e) => logger.warn({ err: String(e) }, 'nova busca de comprovantes falhou'));
   return n;
+}
+
+/** Comprovantes ainda sem pedido (ate 3 dias): procura de novo. */
+export async function tentarDeNovo(): Promise<number> {
+  const rows = await q<Msg & { cid: string; valor: string | null }>(
+    `SELECT x.id cid, x.valor, m.id, m.thread_id, t.contact_id, t.instance, m.content, m.created_at, c.logins, t.facts, c.name nome
+       FROM comprovantes x JOIN messages m ON m.id = x.message_id JOIN threads t ON t.id = m.thread_id LEFT JOIN contacts c ON c.id = t.contact_id
+      WHERE x.como = 'nao_achou' AND x.fechado_em IS NULL AND x.recebido_em > now() - interval '3 days' LIMIT 30`,
+  );
+  let n = 0;
+  for (const r of rows) {
+    const achado = await acharPedido(r, r.valor ? Number(r.valor) : undefined).catch(() => undefined);
+    if (!achado) continue;
+    await q(`UPDATE comprovantes SET pedido_id = $2, pedido_numero = $3, pedido_total = $4, como = $5 WHERE id = $1`, [r.cid, achado.id, achado.numero, achado.total, achado.como]);
+    n++;
+  }
+  return n;
+}
+
+/** Pedidos dos ultimos 20 dias (cache de 5 min): para achar o pedido pelo valor exato do comprovante. */
+let recentes: { at: number; itens: any[] } | undefined;
+async function pedidosRecentes(): Promise<any[]> {
+  if (recentes && Date.now() - recentes.at < 5 * 60_000) return recentes.itens;
+  const inicio = new Date(Date.now() - 20 * 86_400_000).toISOString().slice(0, 10);
+  const r = await girakids<{ itens: any[] }>(`/pedidos?inicio=${inicio}&limite=500`);
+  recentes = { at: Date.now(), itens: (r?.itens ?? []).filter((p) => p.statusVendas !== 'CANCELADO') };
+  return recentes.itens;
+}
+
+/** Pelo valor exato (centavos): so se for um pedido so; empate desfeito pelo nome do cliente. */
+export function pedidoPeloValor<T extends { total: number | string; clienteNome?: string }>(pedidos: T[], valor: number, nome?: string | null): T | undefined {
+  const iguais = pedidos.filter((p) => Math.round(Number(p.total) * 100) === Math.round(valor * 100));
+  if (iguais.length <= 1) return iguais[0];
+  const palavras = (t?: string | null) => new Set((t ?? '').toLowerCase().normalize('NFD').replace(/[^a-z\s]/g, '').split(/\s+/).filter((w) => w.length >= 3));
+  const meu = palavras(nome);
+  const comNome = iguais.filter((p) => [...palavras(p.clienteNome)].some((w) => meu.has(w)));
+  return comNome.length === 1 ? comNome[0] : undefined;
 }
 
 async function acharPedido(m: Msg, valor?: number): Promise<{ id: string; numero: string; total: number; como: string } | undefined> {
@@ -115,10 +154,17 @@ async function acharPedido(m: Msg, valor?: number): Promise<{ id: string; numero
     const textos = await q<{ content: string }>(`SELECT content FROM messages WHERE thread_id = $1 AND direction = 'INBOUND' ORDER BY created_at DESC LIMIT 200`, [m.thread_id]);
     conta = contaNaConversa(textos.map((t) => t.content));
   }
-  if (!conta.documento && !conta.email) return candidatos[0];
-  const abertos = await pedidosEmAndamento({ documento: conta.documento ?? null, email: conta.email ?? null }, 30);
-  const p = escolherPedido(abertos, valor);
-  return p ? { id: p.id, numero: p.numero, total: p.total, como: 'cadastro' } : candidatos[0];
+  if (conta.documento || conta.email) {
+    const abertos = await pedidosEmAndamento({ documento: conta.documento ?? null, email: conta.email ?? null }, 30);
+    const p = escolherPedido(abertos, valor);
+    if (p) return { id: p.id, numero: p.numero, total: p.total, como: 'cadastro' };
+  }
+  // 4) pelo valor exato entre os pedidos recentes (R$ 1.681,18 quase nunca se repete)
+  if (valor) {
+    const p = pedidoPeloValor(await pedidosRecentes().catch(() => []), valor, m.nome);
+    if (p && p.statusExpedicao !== 'EXPEDIDO') return { id: String(p.id), numero: String(p.numeroFormatado ?? p.numero), total: Number(p.total), como: 'valor' };
+  }
+  return candidatos[0];
 }
 
 const brl = (n: number) => `R$ ${Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
