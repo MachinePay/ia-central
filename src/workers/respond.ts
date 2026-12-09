@@ -13,7 +13,7 @@ import { addCost, costToday, costUsd } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
 import { enqueueRespond, summarizeQueue } from '../lib/queues.js';
 import { acquireLock, keys, redis, releaseLock } from '../lib/redis.js';
-import { ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk, itensPedidos, precosSemFonte } from '../guardrails/output.js';
+import { ACAO_COM_TERCEIRO, ASKS_BOT, checkOutput, confirmsAgenda, isSmallTalk, itensPedidos, precosSemFonte } from '../guardrails/output.js';
 import { INTIMATE_RE } from '../memory/persona.js';
 import { buildContext, isPersonalChat } from '../memory/context.js';
 import { ownerVocabulary, wordsOf } from '../memory/style.js';
@@ -269,6 +269,11 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
   if (confirmsAgenda(reply, [...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText]) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
     await notifyGabriel(`📅 ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} (número ${thread.instance}) quer marcar horário ou saber se você vai estar: "${pack.blockText.slice(0, 300)}". A IA não confirmou nada, só disse que vai ver. Responda você (ou me diga o que responder).`, thread.instance).catch(() => undefined);
+  }
+  if (ACAO_COM_TERCEIRO.test(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
+    // a IA ia dizer que cobrou os Correios / combinou com o tecnico (09/12, cliente do GV30 com Sedex atrasado): quem faz
+    // isso e a equipe, entao a equipe fica sabendo agora
+    await notifyGabriel(`📦 ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} (número ${thread.instance}) precisa da equipe (entrega, Correios ou técnico): "${pack.blockText.slice(0, 300)}". A IA disse só que passou pra equipe. Respondam vocês.`, thread.instance).catch(() => undefined);
   }
   if (check.blocked) {
     // o cliente nunca fica no vacuo (08/12, Fernando: "Pode ser via Pix" ficou sem resposta a noite toda): sai uma

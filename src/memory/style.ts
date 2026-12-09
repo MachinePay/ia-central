@@ -33,7 +33,7 @@ export async function styleFor(instance: string, company: string | null): Promis
   const notes = personal ? [] : await q<{ content: string }>(
     `SELECT content FROM knowledge_chunks WHERE active AND kind = 'estilo' AND instance = $2
         AND ($1::text IS NULL OR company_slug IS NULL OR company_slug = $1)
-        AND content !~* '(assistente|rob[oô]|\\mia\\M)'
+        AND content !~* '(assistente|rob[oô]|\\mia\\M|quem fala [eé])'
       ORDER BY updated_at DESC LIMIT 6`,
     [company, instance],
   );

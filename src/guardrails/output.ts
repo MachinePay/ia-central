@@ -139,8 +139,34 @@ export function nomesApresentados(text: string): string[] {
   const out: string[] = [];
   const re = /\b(?:aqui (?:quem fala )?[eé] (?:o|a)|quem fala [eé] (?:o|a)|sou (?:o|a)|meu nome [eé]|fala (?:o|a))\s+([A-ZÁÉÍÓÚÂÊÔÃÕ][a-zA-ZáéíóúâêôãõçÁÉÍÓÚÂÊÔÃÕÇ]+)/g;
   for (const m of text.matchAll(re)) out.push(m[1]);
-  for (const m of text.matchAll(/(?:^|[.!?\n]\s*)([A-ZÁÉÍÓÚÂÊÔÃÕ][a-záéíóúâêôãõç]+) aqui\b/g)) out.push(m[1]);
+  // "Por aqui voce consegue rastrear" nao e apresentacao (08/12 virou "se apresenta como Por" e a reescrita saiu sem sentido)
+  for (const m of text.matchAll(/(?:^|[.!?\n]\s*)([A-ZÁÉÍÓÚÂÊÔÃÕ][a-záéíóúâêôãõç]+) aqui\b/g)) if (!NAO_NOME.has(nrm(m[1]))) out.push(m[1]);
   return out;
+}
+const NAO_NOME = new Set(['por', 'daqui', 'estou', 'to', 'esta', 'fica', 'vem', 'passa', 'logo', 'ate', 'ali', 'tudo', 'olha', 'o', 'entra', 'chega',
+  'aqui', 'estamos', 'tamo', 'ta', 'seguimos', 'sigo', 'fico', 'ficamos', 'volto', 'voltei', 'cheguei', 'deixa', 'deixo', 'manda', 'mande', 'pode', 'so', 'tem', 'temos', 'e', 'mas', 'entao']);
+
+/** Tira a frase em que a mensagem se apresenta com o nome de outra pessoa ("Fala Eduardo, aqui quem fala e o Bruno"). */
+export function semApresentacaoAlheia(text: string, persona?: string): string {
+  if (!persona) return text;
+  const meu = nrm(persona.split(/\s+/)[0]);
+  const out = text.split('\n').map((linha) => linha.split(/(?<=[.!?])\s+/)
+    .filter((f) => !nomesApresentados(f).some((n) => nrm(n) !== meu)).join(' '));
+  const limpo = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return limpo || text;
+}
+
+/**
+ * Diz que fez algo com os Correios/transportadora ou com o tecnico, o que a IA nao faz (09/12: "Ja cobrei posicao nos
+ * Correios e pedi abertura de reclamacao", "vou alinhar com o Mateus"). Quem faz e a equipe.
+ */
+export const ACAO_COM_TERCEIRO = /\b((j[aá] )?(cobrei|acionei|abri|registrei|solicitei|pedi|liguei|reclamei)\b[^.!?\n]{0,50}\b(correios|transportadora|jadlog|reclama[cç][aã]o|ocorr[eê]ncia|prioridade|ressarc\w*|manifesta[cç][aã]o)|(estou|t[oô]|sigo|vou|vamos|j[aá] estou)( j[aá])? (cobrando|cobrar|em cima d[oa]s?|acionar|acionando|pressionando|ligar (para|pr[oa]s?)|abrir (uma )?reclama[cç][aã]o)\b[^.!?\n]{0,40}\b(correios|transportadora|jadlog|entrega|encomenda|reclama[cç][aã]o)?|(alinh\w+|combin\w+|falar|checar|ver) com o (mateus|t[eé]cnico)|combine o hor[aá]rio com)/i;
+/** Codigo de rastreio dos Correios (AA123456789BR). AA123456785BR e o exemplo que aparece na propria pagina dos Correios. */
+const RASTREIO_RE = /\b[A-Z]{2}\s?\d{3}\s?\d{3}\s?\d{3}\s?[A-Z]{2}\b/g;
+export function rastreioSemFonte(text: string, fontes: string[]): string[] {
+  const tudo = fontes.join(' ').replace(/\s/g, '').toUpperCase();
+  return [...new Set((text.match(RASTREIO_RE) ?? []).map((c) => c.replace(/\s/g, '')))]
+    .filter((c) => /^AA12345678\dBR$/.test(c) || !tudo.includes(c));
 }
 
 const SO_CUMPRIMENTO = /^(?:(?:ol[aá]|oi+|opa|e a[ií]|fala|salve)[\s,!]*)?(?:(?:bom dia|boa tarde|boa noite)[\s,!.]*)?(?:(?:tudo (?:bem|certo|bom|joia|tranquilo|otimo|ótimo)|td bem|como vai)\s*(?:e (?:com )?(?:vc|voc[eê])\s*)?\??)?[\s!.,?]*$/i;
@@ -315,6 +341,10 @@ export async function checkOutput(o: {
     const prosa = o.text.split(/\n\s*\n/).filter((p) => !/R\$\s?\d/.test(p));
     if (prosa.length > 3 || prosa.join(' ').length > 420) issues.push('está longo e com cara de robô: o comercial escreve curto, uma ideia por mensagem ("Temos sim meu amigo!", "Só um minutinho", "Qual será o pedido?"). Deixe no máximo 2 mensagens curtas: responda só o que o cliente perguntou agora e faça no máximo 1 pergunta. Sem "Perfeito", sem "Fico à disposição", sem explicação a mais. Mantenha os valores e produtos que estiverem na mensagem');
   }
+  o.text = semApresentacaoAlheia(o.text, o.personaName);
+  if (ACAO_COM_TERCEIRO.test(o.text)) issues.push('diz que cobrou ou vai cobrar os Correios/transportadora, abriu reclamação ou vai combinar com o técnico: isso você não faz, quem faz é a equipe (ela já foi avisada agora). Troque por algo como "Já passei pra equipe, eles vão ver com os Correios e te dão retorno" e não prometa prazo, horário nem resultado');
+  const rastreios = rastreioSemFonte(o.text, [...o.evidence, ...(o.clientTexts ?? [])]);
+  if (rastreios.length) issues.push(`cita código de rastreio que não veio do sistema (${rastreios.join(', ')}; AA123456785BR é só o exemplo da página dos Correios): tire o código e diga que vai pedir o rastreio certo pra equipe`);
   if (o.personaName) {
     const meu = nrm(o.personaName.split(/\s+/)[0]);
     const outros = nomesApresentados(o.text).filter((n) => nrm(n) !== meu);
@@ -385,8 +415,8 @@ export async function checkOutput(o: {
       );
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       const limpo = semSku(limparInvisiveis(r.text).trim());
-      const fixed = o.comercial ? jeitoComercial(limpo, o.comercial.ultimas) : limpo;
-      if (!fixed || pareceIngles(fixed) || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed, o.clientTexts) || compatibilidadeSemFonte(fixed, fontesCompat).length
+      const fixed = semApresentacaoAlheia(o.comercial ? jeitoComercial(limpo, o.comercial.ultimas) : limpo, o.personaName);
+      if (!fixed || pareceIngles(fixed) || ACAO_COM_TERCEIRO.test(fixed) || rastreioSemFonte(fixed, [...o.evidence, ...(o.clientTexts ?? [])]).length || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed, o.clientTexts) || compatibilidadeSemFonte(fixed, fontesCompat).length
         || (o.precoFontes && precosSemFonte(fixed, o.precoFontes).length)) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
       if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };

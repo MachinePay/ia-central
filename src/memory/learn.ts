@@ -7,6 +7,17 @@ import { env, setting } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
 import { fence } from '../lib/util.js';
 import { maskSensitive } from '../guardrails/mask.js';
+import { soJeitoDeFalar } from './kb.js';
+
+/**
+ * Ajusta o que o aprendiz devolveu: jeito de falar vai para "estilo" (nao para faq/procedimento, que o agente copia
+ * como resposta) e nada com apresentacao de alguem da equipe ("aqui quem fala e o Bruno") e guardado.
+ */
+export function ajustarAprendido<T extends { kind: string; content: string }>(it: T): T | null {
+  if (/\b(quem fala [eé]|aqui [eé] (o|a) [A-ZÁÉÍÓÚ]|meu nome [eé]|sou (o|a) [A-ZÁÉÍÓÚ])/.test(it.content)) return null;
+  if (it.kind !== 'estilo' && soJeitoDeFalar(it.content)) return { ...it, kind: 'estilo' } as T;
+  return it;
+}
 
 /**
  * Aprendiz: le as respostas que a EQUIPE deu aos clientes (pelo celular) e guarda o que e conhecimento
@@ -29,7 +40,8 @@ Extraia só o que a equipe ensinou e que serve para atender OUTROS clientes no f
 - politica: regras de troca, estorno, garantia, prazos de atendimento, horários.
 - faq: pergunta frequente e a resposta que a equipe deu.
 - produto: o que um produto/serviço faz, para quem serve, compatibilidade (SEM preço).
-- estilo: como a equipe costuma falar (saudação, tom, frases típicas).
+- estilo: como a equipe costuma falar (saudação, tom, frases típicas). Jeito de falar é SEMPRE estilo, nunca faq nem procedimento.
+- Nunca guarde o nome de quem atende ("aqui quem fala é o Bruno") nem frase que só faz sentido para aquele cliente ("o senhor quer comprar adesivos ou a grua?").
 Regras:
 - Nada de nomes, telefones, endereços, números de pedido, valores pagos ou dados de um cliente específico.
 - Links e sites DA EMPRESA (site, catálogo, categorias, cadastro, formulários) são conhecimento: copie o link exato e completo, com https://, como a equipe mandou. Ex.: "Quando pedirem o catálogo, mande https://www.girakids.com/".
@@ -75,7 +87,9 @@ export async function learnFromTeam(maxThreads = 15): Promise<number> {
           }),
         );
         await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
-        for (const it of r.object.items) {
+        for (const bruto of r.object.items) {
+          const it = ajustarAprendido(bruto);
+          if (!it) continue;
           const slug = companies.some((c) => c.slug === it.company_slug) ? it.company_slug : thread?.company_slug ?? null;
           // parecido com algo que ja sabe (mesmo tipo, titulo ou conteudo parecido): nao duplica.
           // Se o novo traz um link que o antigo nao tem, o antigo e atualizado (fica mais completo).

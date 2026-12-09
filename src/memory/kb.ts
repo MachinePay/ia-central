@@ -55,7 +55,22 @@ export async function searchKnowledge(query: string, company: string | null, k =
       score.set(c.id, cur);
     });
   }
-  return [...score.values()].sort((a, b) => b.s - a.s).slice(0, k).map((x) => x.c);
+  // regra que e so jeito de falar ("Iniciar com 'Aqui quem fala e o Bruno'") nao e conhecimento: o modelo colava a frase
+  return [...score.values()].filter((x) => x.c.kind === 'estilo' || !soJeitoDeFalar(x.c.content))
+    .sort((a, b) => b.s - a.s).slice(0, k).map((x) => x.c);
+}
+
+/**
+ * Anotacao de COMO a equipe fala (tom, saudacao, emoji, frase de exemplo entre aspas) que o aprendiz guardou como faq.
+ * Isso e estilo: na busca de conhecimento fazia o agente colar a frase literal de outra pessoa (caso 04/12: "Fala Eduardo,
+ * aqui quem fala e o Bruno da Gira Kids" para outro cliente).
+ */
+export function soJeitoDeFalar(content: string): boolean {
+  const t = content.trim();
+  if (/^pergunta:|hor[aá]rio de funcionamento/i.test(t) || /^(passos|\d\))/i.test(t)) return false;
+  const estilo = /\b(tom|linguagem|cumpriment\w*|sauda[cç]\w*|saudar|emojis?|cordial\w*|informal|apresentar-se|encerrar|entusiasm\w*|cortesia|g[ií]rias?)\b/i;
+  const exemplo = /(\bex\.?:|exemplo|['"“‘][^'"”’]{6,}['"”’])/i;
+  return estilo.test(t) && exemplo.test(t);
 }
 
 /** Gera embeddings que faltam (depois da migracao ou de inserir conhecimento novo). */
