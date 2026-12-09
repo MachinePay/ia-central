@@ -19,6 +19,7 @@ import { sendDueReminders } from '../owner/agenda.js';
 import { runDueSchedules } from '../owner/schedules.js';
 import { weeklyMaestroReview } from '../owner/review.js';
 import { avisarClientesEsperando } from './waiting.js';
+import { registrarComprovantes, relatorioPagosSemExpedicao } from './comprovantes.js';
 
 export async function scheduleMaintenance() {
   const every = (name: string, pattern: string) =>
@@ -44,6 +45,8 @@ export async function scheduleMaintenance() {
   await every('agenda-reminders', '* * * * *');        // lembretes da agenda (1 dia e 1 h antes, ou o que pediram)
   await every('maestro-schedules', '* * * * *');       // pedidos agendados ao Maestro ("toda segunda as 8h...")
   await every('maestro-review', '30 8 * * 1');         // revisao da semana do Maestro, segunda 8h30
+  await every('comprovantes', '3-59/5 * * * *');       // comprovante de pagamento no WhatsApp da Girakids -> pedido
+  await every('pagos-sem-expedicao', '0 10 * * *');    // 10h: pedidos pagos (comprovante ou sistema) ainda nao expedidos
   await every('waiting-clients', '*/5 * * * *');       // cliente sem resposta ha 30 min (horario comercial) -> "Voce" do numero
 }
 
@@ -68,6 +71,8 @@ export async function maintenanceWorker(job: Job) {
     case 'agenda-reminders': { await sendDueReminders(); return; }
     case 'maestro-schedules': { await runDueSchedules(); return; }
     case 'maestro-review': { await weeklyMaestroReview(); return; }
+    case 'comprovantes': { await registrarComprovantes(); return; }
+    case 'pagos-sem-expedicao': { await relatorioPagosSemExpedicao(); return; }
     case 'waiting-clients': { await avisarClientesEsperando(); return; }
     case 'treatments': { await refreshContactTreatments(); return; }
     case 'personas': {
