@@ -27,6 +27,9 @@ describe('comprovante -> pedido', () => {
     expect(pedidoPeloValor(ps, 230, 'Thiago')?.id).toBe('2');
     expect(pedidoPeloValor(ps, 230, 'Fulano')).toBeUndefined();
     expect(pedidoPeloValor(ps, 1681.19, null)).toBeUndefined();
+    // valor redondo, um pedido só, nome diferente (Caetano x pedido da Lariza): não liga
+    expect(pedidoPeloValor([{ id: '70420', total: '450.00', clienteNome: 'Lariza Souza' }], 450, 'caetano Maia')).toBeUndefined();
+    expect(pedidoPeloValor([{ id: '70420', total: '450.00', clienteNome: 'Lariza Souza' }], 450, 'Lariza')?.id).toBe('70420');
   });
 
   it('escolhe o pedido de valor igual ao comprovante', () => {

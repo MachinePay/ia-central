@@ -85,6 +85,9 @@ export async function registrarComprovantes(): Promise<number> {
 
 /** Comprovantes ainda sem pedido (ate 3 dias): procura de novo. */
 export async function tentarDeNovo(): Promise<number> {
+  // achado so pelo valor, mas o mesmo pedido esta ligado a comprovante de outra conversa (por link/cadastro): desfaz
+  await q(`UPDATE comprovantes x SET pedido_id = NULL, pedido_numero = NULL, pedido_total = NULL, como = 'nao_achou'
+            WHERE x.como = 'valor' AND x.fechado_em IS NULL AND EXISTS (SELECT 1 FROM comprovantes y WHERE y.pedido_id = x.pedido_id AND y.thread_id <> x.thread_id AND y.como <> 'valor')`);
   const rows = await q<Msg & { cid: string; valor: string | null }>(
     `SELECT x.id cid, x.valor, m.id, m.thread_id, t.contact_id, t.instance, m.content, m.created_at, c.logins, t.facts, c.name nome
        FROM comprovantes x JOIN messages m ON m.id = x.message_id JOIN threads t ON t.id = m.thread_id LEFT JOIN contacts c ON c.id = t.contact_id
@@ -113,10 +116,12 @@ async function pedidosRecentes(): Promise<any[]> {
 /** Pelo valor exato (centavos): so se for um pedido so; empate desfeito pelo nome do cliente. */
 export function pedidoPeloValor<T extends { total: number | string; clienteNome?: string }>(pedidos: T[], valor: number, nome?: string | null): T | undefined {
   const iguais = pedidos.filter((p) => Math.round(Number(p.total) * 100) === Math.round(valor * 100));
-  if (iguais.length <= 1) return iguais[0];
   const palavras = (t?: string | null) => new Set((t ?? '').toLowerCase().normalize('NFD').replace(/[^a-z\s]/g, '').split(/\s+/).filter((w) => w.length >= 3));
   const meu = palavras(nome);
   const comNome = iguais.filter((p) => [...palavras(p.clienteNome)].some((w) => meu.has(w)));
+  // valor redondo (R$ 450,00) se repete entre clientes (09/12: Caetano caiu no pedido da Lariza): so com o nome batendo
+  if (Math.round(valor * 100) % 100 === 0) return comNome.length === 1 ? comNome[0] : undefined;
+  if (iguais.length <= 1) return iguais[0];
   return comNome.length === 1 ? comNome[0] : undefined;
 }
 
@@ -161,7 +166,9 @@ async function acharPedido(m: Msg, valor?: number): Promise<{ id: string; numero
   }
   // 4) pelo valor exato entre os pedidos recentes (R$ 1.681,18 quase nunca se repete)
   if (valor) {
-    const p = pedidoPeloValor(await pedidosRecentes().catch(() => []), valor, m.nome);
+    // pedido ja ligado ao comprovante de outra conversa nao serve
+    const usados = new Set((await q<{ pedido_id: string }>(`SELECT pedido_id FROM comprovantes WHERE pedido_id IS NOT NULL AND thread_id <> $1`, [m.thread_id])).map((r) => r.pedido_id));
+    const p = pedidoPeloValor((await pedidosRecentes().catch(() => [])).filter((x) => !usados.has(String(x.id))), valor, m.nome);
     if (p && p.statusExpedicao !== 'EXPEDIDO') return { id: String(p.id), numero: String(p.numeroFormatado ?? p.numero), total: Number(p.total), como: 'valor' };
   }
   return candidatos[0];
