@@ -95,6 +95,7 @@ async function respond(threadId: string, started: number) {
   const decision = await route(pack);
 
   if (decision.action === 'SILENT') {
+    if (thread.instance === 'joao') logger.info({ threadId, reason: decision.reason }, 'joao em silencio');
     if (decision.escalate) await notifyGabriel(`⚠️ Parece um robô conversando com a IA (mais de 200 mensagens em 1 hora) com ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email}. A IA parou de responder nessa conversa por 1 hora; se for gente, responda você ou libere pelo painel.`, thread.instance).catch(() => undefined);
     if (decision.reason !== 'nada novo para responder') {
       await saveRun(threadId, { agent: thread.active_agent, model: '-', route: decision, toolCalls: [], inTok: 0, outTok: 0, latency: 0, outcome: 'SILENT' });

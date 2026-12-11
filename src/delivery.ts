@@ -4,6 +4,7 @@ import { saveOutbound } from './domain/repo.js';
 import { one } from './lib/db.js';
 import type { Agent, Thread } from './domain/types.js';
 import { approvalInstance, autoSendAgents, centralInstance, env, instanceRole, numberOf, numberRule, sendMode, shadowNotify } from './lib/env.js';
+import { avisoValendo } from './support/aviso-do-dia.js';
 import { ownPhone } from './lib/owners.js';
 import { logger } from './lib/logger.js';
 import { outboundQueue } from './lib/queues.js';
@@ -36,7 +37,8 @@ export async function iaRespondeSozinha(thread: Thread, agent: Agent): Promise<b
 export async function deliver(i: DeliverInput): Promise<'DRAFT' | 'QUEUED'> {
   const outboundKey = createHash('sha256').update(`${i.thread.id}|${i.lastInboundId ?? ''}|${i.agent}|${i.force ? i.text : ''}${i.tag ? `|${i.tag}` : ''}`).digest('hex').slice(0, 32);
   // marcado "responde sozinha" nesta conversa (ou o numero todo em envio automatico): sai sem rascunho
-  const auto = i.force || (await iaRespondeSozinha(i.thread, i.agent));
+  // dia da confraternizacao (11/12 ate 18h): o numero do Joao envia direto, sem rascunho
+  const auto = i.force || (i.thread.channel === 'WHATSAPP' && avisoValendo(numberOf(i.thread.instance))) || (await iaRespondeSozinha(i.thread, i.agent));
   const status = auto ? 'QUEUED' : 'DRAFT';
   const msg = await saveOutbound(i.thread.id, i.text, i.agent, status, { outboundKey, quotedId: i.quotedId });
   if (!msg) return status;

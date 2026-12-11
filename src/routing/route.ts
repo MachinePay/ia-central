@@ -10,6 +10,7 @@ import { fence } from '../lib/util.js';
 import { companiesText, contactProfile, historyText, type ContextPack } from '../memory/context.js';
 import { isTakeover } from '../takeover.js';
 import { isOwnerPhone } from '../lib/owners.js';
+import { avisoValendo } from '../support/aviso-do-dia.js';
 
 export type RouteDecision =
   | { action: 'SILENT'; reason: string; escalate?: boolean }
@@ -66,9 +67,11 @@ export async function preRoute(p: ContextPack): Promise<RouteDecision | { action
   // regra do numero: "so os marcados" = a IA so responde conversas com a caixinha marcada (configurado na tela IAs)
   if (ofNumber) {
     const allowed = !!thread.ai_enabled;
-    if (numberRule(num).reply === 'selected' && !allowed) return { action: 'SILENT', reason: 'contato nao marcado para a IA deste numero' };
+    // dia da confraternizacao (11/12 ate 18h): o numero do Joao responde todo mundo, a qualquer hora
+    const diaDoAviso = avisoValendo(num);
+    if (!diaDoAviso && numberRule(num).reply === 'selected' && !allowed) return { action: 'SILENT', reason: 'contato nao marcado para a IA deste numero' };
     // horario da IA neste numero (configurado na tela IAs): fora dele quem responde e a equipe
-    if (!dentroDoHorario(num)) { const h = numberRule(num).horario; return { action: 'SILENT', reason: `fora do horario da IA (${h.inicio} as ${h.fim})` }; }
+    if (!diaDoAviso && !dentroDoHorario(num)) { const h = numberRule(num).horario; return { action: 'SILENT', reason: `fora do horario da IA (${h.inicio} as ${h.fim})` }; }
     // numero de pessoa (Gabriel, Leo...): quem responde e sempre a propria pessoa
     if (instanceRole(num) === 'GABRIEL') return { action: 'AGENT', agent: 'GABRIEL', level: 1, reason: 'numero de pessoa', internalNote: '' };
     // numero com agente fixo (ex.: o suporte da AgarraMais e sempre a Clara, nunca o vendedor)
