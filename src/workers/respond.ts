@@ -21,6 +21,7 @@ import { summarizeThread } from '../memory/summarize.js';
 import { respostaPronta } from '../memory/quick-replies.js';
 import { BOAS_VINDAS_SUPORTE, boasVindasJaSaiu, ESPERA_AUTOMATICA_MS, NOTA_DEPOIS_DA_PADRAO, NUMEROS_COM_BOAS_VINDAS, precisaBoasVindas, semBoasVindasRepetida } from '../support/boas-vindas.js';
 import { route, switchLimitReached, type RouteDecision } from '../routing/route.js';
+import { AVISO_DO_DIA, avisoJaSaiu, avisoValendo, NOTA_DEPOIS_DO_AVISO } from '../support/aviso-do-dia.js';
 
 const LOCK_MS = 90_000;
 const SUMMARY_EVERY = 10;
@@ -124,9 +125,27 @@ async function respond(threadId: string, started: number) {
     if (padraoJaSaiu) decision.internalNote = `${decision.internalNote ?? ''}\n${NOTA_DEPOIS_DA_PADRAO}`.trim();
   }
 
+  // aviso do dia (confraternizacao 11/12): uma vez por conversa ate as 18h; depois o Joao segue sabendo disso
+  let avisou = false;
+  if (thread.channel === 'WHATSAPP' && avisoValendo(thread.instance)
+      && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.action === 'AGENT' ? decision.agent : undefined)) {
+    avisou = true;
+    if (!(await avisoJaSaiu(threadId))) {
+      const texto = emojisAllowed() ? AVISO_DO_DIA : (stripEmojis(AVISO_DO_DIA) || AVISO_DO_DIA);
+      const status = await deliver({ thread, agent: 'JOAO', text: texto, lastInboundId: lastSeen, tag: 'aviso-do-dia' });
+      await setThread(threadId, { active_agent: 'JOAO', last_bot_at: new Date() });
+      // so cumprimentou: o aviso ja e a resposta
+      if (pack.block.every((m) => !(m.media?.length) && isSmallTalk(m.content))) {
+        await saveRun(threadId, { agent: 'JOAO', model: 'aviso', route: { ...decision, aviso: true }, toolCalls: [], inTok: 0, outTok: 0, latency: Date.now() - started, outcome: status === 'DRAFT' ? 'DRAFT' : 'SENT', reply: texto });
+        return;
+      }
+    }
+    if (decision.action === 'AGENT') decision.internalNote = `${decision.internalNote ?? ''}\n${NOTA_DEPOIS_DO_AVISO}`.trim();
+  }
+
   // horario da IA ligado: na primeira resposta do turno para esta pessoa, cumprimenta e se apresenta com o turno
   let apresentar = false;
-  if (decision.action === 'AGENT' && thread.channel === 'WHATSAPP') {
+  if (!avisou && decision.action === 'AGENT' && thread.channel === 'WHATSAPP') {
     const ini = inicioDoTurno(numberOf(thread.instance));
     if (ini) {
       const ja = await one<{ n: number }>(`SELECT count(*)::int n FROM messages WHERE thread_id = $1 AND direction = 'OUTBOUND' AND sender IS NOT NULL AND sender <> 'HUMAN' AND created_at >= $2`, [threadId, ini]);
