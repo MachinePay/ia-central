@@ -26,7 +26,12 @@ export async function createInstance(instance: string) {
 }
 
 /** QR code (base64 PNG) para conectar o numero, ou o estado se ja estiver conectado. */
-export async function connectQr(instance: string): Promise<{ qr?: string; pairingCode?: string; state?: string }> {
+export async function connectQr(instance: string): Promise<{ qr?: string; pairingCode?: string; state?: string; paired?: boolean }> {
+  // Numero ja pareado (tem ownerJid) e que nao esta "close": NAO chama /instance/connect. Cada chamada abre
+  // outro socket com as mesmas chaves e os dois se derrubam ("conflict: replaced") sem parar. Foi o que
+  // aconteceu em 14/12: o painel pedia o QR do Gabriel a cada 5 s enquanto ele estava "connecting".
+  const atual = await fetchInstances().then((l) => l.find((i) => i.name === instance), () => undefined);
+  if (atual?.ownerJid && atual.connectionStatus !== 'close') return { state: atual.connectionStatus, paired: true };
   const r = await evo('GET', `/instance/connect/${instance}`);
   if (r?.base64) return { qr: r.base64, pairingCode: r.pairingCode };
   return { state: (r?.instance ?? r)?.state };

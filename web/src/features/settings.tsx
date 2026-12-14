@@ -233,7 +233,7 @@ function NumberLinks({ name, state, email, gmailReady }: { name: string; state: 
       <div className="rounded-[8px] border border-line p-2.5">
         <p className="text-[12px] font-semibold text-text-2">WhatsApp</p>
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
-          <Pill tone={open ? 'ok' : 'amber'}>{open ? 'conectado' : 'desconectado'}</Pill>
+          <Pill tone={open ? 'ok' : 'amber'}>{open ? 'conectado' : state === 'connecting' ? 'reconectando' : 'desconectado'}</Pill>
           {open
             ? <Button size="sm" busy={logout.isPending} onClick={() => { if (confirm(`Desconectar o WhatsApp do número ${name}? As conversas e o aprendizado ficam guardados.`)) logout.mutate(); }}>Desconectar</Button>
             : <Button size="sm" variant="primary" onClick={() => setQrOpen(true)}>Conectar (QR)</Button>}
@@ -284,6 +284,12 @@ function QrBox({ name, onDone }: { name: string; onDone: () => void }) {
   const qc = useQueryClient();
   const [qr, setQr] = useState<string | null>(null);
   const [state, setState] = useState('');
+  const [paired, setPaired] = useState(false);
+  const restart = useMutation({
+    mutationFn: () => api(`/api/whatsapp/instances/${name}/restart`, { method: 'POST' }),
+    onSuccess: () => { toast(`Reiniciei a conexão do ${name}. Espere 1 minuto.`); void qc.invalidateQueries({ queryKey: ['settings'] }); onDone(); },
+    onError: toastError,
+  });
   useEffect(() => {
     let stop = false;
     const tick = async () => {
@@ -292,6 +298,7 @@ function QrBox({ name, onDone }: { name: string; onDone: () => void }) {
         if (stop) return;
         if (r.qr) setQr(r.qr);
         setState(r.state ?? '');
+        if (r.paired && r.state !== 'open') { setPaired(true); stop = true; return; }
         if (r.state === 'open') { toast(`Número ${name} conectado.`); void qc.invalidateQueries({ queryKey: ['settings'] }); onDone(); stop = true; }
       } catch { /* tenta de novo */ }
     };
@@ -299,6 +306,15 @@ function QrBox({ name, onDone }: { name: string; onDone: () => void }) {
     const t = setInterval(() => { if (!stop) void tick(); }, 5000);
     return () => { stop = true; clearInterval(t); };
   }, [name]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (paired) return (
+    <div className="mt-2 text-center">
+      <p className="text-[12px] text-text-2">Este número já está pareado e a Evolution está reconectando ({state}). Não precisa ler QR: espere ou reinicie a conexão.</p>
+      <div className="mt-1 flex justify-center gap-2">
+        <Button size="sm" variant="primary" busy={restart.isPending} onClick={() => restart.mutate()}>Reiniciar conexão</Button>
+        <Button size="sm" variant="ghost" onClick={onDone}>Fechar</Button>
+      </div>
+    </div>
+  );
   return (
     <div className="mt-2 text-center">
       {qr ? <img src={qr.startsWith('data:') ? qr : `data:image/png;base64,${qr}`} alt={`QR code para conectar o número ${name}`} className="mx-auto w-48 rounded bg-white p-2" /> : <p className="text-[12px] text-text-2">Gerando QR…</p>}
