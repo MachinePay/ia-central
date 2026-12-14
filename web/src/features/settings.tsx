@@ -285,6 +285,12 @@ function QrBox({ name, onDone }: { name: string; onDone: () => void }) {
   const [qr, setQr] = useState<string | null>(null);
   const [state, setState] = useState('');
   const [paired, setPaired] = useState(false);
+  const [rodada, setRodada] = useState(0);
+  const relink = useMutation({
+    mutationFn: () => post(`/api/whatsapp/instances/${name}/logout`, {}),
+    onSuccess: () => { setPaired(false); setQr(null); setRodada((n) => n + 1); },
+    onError: toastError,
+  });
   const restart = useMutation({
     mutationFn: () => api(`/api/whatsapp/instances/${name}/restart`, { method: 'POST' }),
     onSuccess: () => { toast(`Reiniciei a conexão do ${name}. Espere 1 minuto.`); void qc.invalidateQueries({ queryKey: ['settings'] }); onDone(); },
@@ -305,12 +311,13 @@ function QrBox({ name, onDone }: { name: string; onDone: () => void }) {
     void tick();
     const t = setInterval(() => { if (!stop) void tick(); }, 5000);
     return () => { stop = true; clearInterval(t); };
-  }, [name]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [name, rodada]); // eslint-disable-line react-hooks/exhaustive-deps
   if (paired) return (
     <div className="mt-2 text-center">
-      <p className="text-[12px] text-text-2">Este número já está pareado e a Evolution está reconectando ({state}). Não precisa ler QR: espere ou reinicie a conexão.</p>
+      <p className="text-[12px] text-text-2">Este número já está pareado e a Evolution está reconectando ({state}). Tente primeiro reiniciar. Se continuar assim por mais de 5 min, leia o QR de novo.</p>
       <div className="mt-1 flex justify-center gap-2">
         <Button size="sm" variant="primary" busy={restart.isPending} onClick={() => restart.mutate()}>Reiniciar conexão</Button>
+        <Button size="sm" busy={relink.isPending} onClick={() => { if (confirm(`Ler o QR de novo no ${name}? A sessão atual é desconectada e você escaneia pelo celular deste número. As conversas e o aprendizado ficam guardados.`)) relink.mutate(); }}>Ler QR de novo</Button>
         <Button size="sm" variant="ghost" onClick={onDone}>Fechar</Button>
       </div>
     </div>
