@@ -172,7 +172,9 @@ services:
     buildFilter:
       paths:
         - deploy/evolution/**
-    plan: 0.5c-512mb
+    # 2 GB (01/12, autorizado): com 512 MB a Evolution morre por falta de memoria (OOM) e os WhatsApps
+    # ficam "connecting". Em 04/12 este arquivo ainda dizia 512 MB e o Blueprint rebaixou o plano sozinho.
+    plan: standard
     region: virginia
     disk:
       name: evolution-sessoes
@@ -226,3 +228,5 @@ services:
         value: ERROR,WARN
       - key: TZ
         value: America/Sao_Paulo
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=1536
