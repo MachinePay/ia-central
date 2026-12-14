@@ -91,6 +91,20 @@ export function Settings() {
           ) : null}
 
           <Card className="p-4">
+            <h2 className="font-semibold">Quem fala com o Maestro</h2>
+            <p className="mb-3 text-[13px] text-text-2">O Maestro só lê e responde estes WhatsApps, pelo número da IA. Mensagem de qualquer outro número é ignorada, sem gastar nada. O "Você" de cada número não fala mais com ele.</p>
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Números (com DDD, um por linha ou separados por vírgula)">
+                <textarea className={cx(inputCls, 'h-24 w-80!')} placeholder={'11999998888\n11988887777'} value={v.MAESTRO_NUMEROS ?? ''} onChange={(e) => setV({ ...v, MAESTRO_NUMEROS: e.target.value })} />
+              </Field>
+              <Button variant="primary" onClick={() => save.mutate({
+                MAESTRO_NUMEROS: (v.MAESTRO_NUMEROS ?? '').split(/[,;\n]+/).map((s) => s.replace(/\D/g, '')).filter((s) => s.length >= 10).map((s) => `55${s.replace(/^55/, '')}`).join(','),
+              })}>Salvar</Button>
+            </div>
+            <p className="mt-2 text-[12px] text-text-2">Vazio: ele responde só os donos (Gabriel e os donos dos números pessoais). Quem estiver na lista pode pedir tudo ao Maestro, então coloque só quem você confia.</p>
+          </Card>
+
+          <Card className="p-4">
             <h2 className="font-semibold">Pedidos da Girakids</h2>
             <p className="mb-3 text-[13px] text-text-2">Quando o João monta um orçamento e o cliente aprova, ele gera o pedido no sistema da Girakids e avisa este WhatsApp.</p>
             <div className="flex flex-wrap items-end gap-2">

@@ -16,7 +16,7 @@ import { describeMedia } from '../media.js';
 import { handleSentinelCommand } from '../sentinela/commands.js';
 import { answerOwner } from '../owner/assistant.js';
 import { applyTakeover, handleWhatsappFromMe, mediaToText } from '../takeover.js';
-import { ownerInstanceOf, rememberOwnPhone } from '../lib/owners.js';
+import { maestroAtende, ownerInstanceOf, rememberOwnPhone } from '../lib/owners.js';
 import { mailAccounts, pollAccount } from '../channels/mail/imap.js';
 import { decideEmail, linkEmailThread } from '../mail/inbox.js';
 
@@ -46,11 +46,12 @@ async function ingestWhatsapp(instance: string, data: any, owner?: string) {
   // comando do Sentinela vindo de um contato de alertas (ok 42, /status...)
   if (await handleSentinelCommand(ev.sender.phone ?? '', ev.content)) return;
   // donos (Gabriel e Leo): mesmas permissoes. Resposta a uma aprovacao vale de qualquer um deles
+  // numero da IA (central, o Maestro): so le e responde os numeros escolhidos em Configuracoes; o resto e ignorado sem gastar nada
+  if (instanceRole(instance) === 'CENTRAL' && !(await maestroAtende(ev.sender.phone ?? ''))) return;
   const ownerOf = await ownerInstanceOf(ev.sender.phone ?? '');
   if (ownerOf !== undefined && (await handleGabrielReply(ev.content, ev.metadata.quotedMessageId))) return;
-  // numero da IA (central, o Maestro): conversa com os donos e responde para quem pediu; o resto e ignorado
   if (instanceRole(instance) === 'CENTRAL') {
-    if (ownerOf !== undefined && !ev.metadata.late) {
+    if (!ev.metadata.late) {
       const where = { instance, to: normalizePhone(ev.sender.phone ?? ''), owner: ownerOf || undefined };
       let text = ev.content;
       if (ev.needsMedia && ev.media[0]) {

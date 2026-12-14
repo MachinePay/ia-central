@@ -1,5 +1,5 @@
 import { one, q } from '../lib/db.js';
-import { env } from '../lib/env.js';
+import { centralInstance, env } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
 import { ownPhone } from '../lib/owners.js';
 import { fmtWhen, parseLocal } from './agenda.js';
@@ -89,7 +89,10 @@ export async function runDueSchedules(): Promise<void> {
     if (Date.now() - new Date(s.next_at).getTime() > 2 * 3600_000) { logger.warn({ id: s.id }, 'pedido agendado atrasado demais, pulado'); continue; }
     const to = await ownPhone(s.instance).catch(() => undefined);
     if (!to) { logger.warn({ id: s.id, instance: s.instance }, 'pedido agendado sem telefone do numero'); continue; }
-    await answerOwner(`[pedido agendado #${s.id}, faça agora sem perguntar] ${s.request}`, { instance: s.instance, to }).catch((e) =>
+    // com o numero da IA ligado, o resultado sai por ele (o Maestro nao fala mais no "Voce" de cada numero)
+    const central = centralInstance();
+    const where = central ? { instance: central, to, owner: s.instance } : { instance: s.instance, to };
+    await answerOwner(`[pedido agendado #${s.id}, faça agora sem perguntar] ${s.request}`, where).catch((e) =>
       logger.error({ err: String(e), id: s.id }, 'pedido agendado falhou'));
   }
 }

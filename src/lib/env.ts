@@ -76,6 +76,8 @@ const schema = z.object({
   EMAILS: z.string().default('{}'),
   // WhatsApp que recebe o aviso quando a IA tira um pedido na Girakids
   GIRAKIDS_AVISO_PEDIDOS: z.string().default(''),
+  // numeros que o Maestro (numero da IA) responde, separados por virgula. Vazio = os donos (Gabriel e donos dos numeros pessoais)
+  MAESTRO_NUMEROS: z.string().default(''),
   // Grupo GK (mensalidades MachinePay/CompactPay) e Girakids (catalogo, vendas).
   // *_API_KEY = chave da IA (X-API-Key, igual a IA_CENTRAL_API_KEY do backend): le tudo, sem login.
   // E-mail e senha so ficam como reserva enquanto a chave nao estiver no Render.
@@ -111,7 +113,7 @@ export type Env = typeof env;
  * Ajustes feitos no painel (tabela app.settings) valem por cima das variaveis de ambiente.
  * O cache e atualizado a cada 30 s em cada processo (lib/settings.ts).
  */
-export const EDITABLE_SETTINGS = ['WA_INSTANCES', 'SEND_MODE', 'AUTO_SEND_AGENTS', 'SHADOW_NOTIFY', 'BUSINESS_HOURS', 'MAX_AUTO_DISCOUNT_PERCENT', 'DAILY_COST_LIMIT_USD', 'PERSONAS', 'EMOJIS', 'NUMBER_RULES', 'EMAILS', 'GIRAKIDS_AVISO_PEDIDOS'] as const;
+export const EDITABLE_SETTINGS = ['WA_INSTANCES', 'SEND_MODE', 'AUTO_SEND_AGENTS', 'SHADOW_NOTIFY', 'BUSINESS_HOURS', 'MAX_AUTO_DISCOUNT_PERCENT', 'DAILY_COST_LIMIT_USD', 'PERSONAS', 'EMOJIS', 'NUMBER_RULES', 'EMAILS', 'GIRAKIDS_AVISO_PEDIDOS', 'MAESTRO_NUMEROS'] as const;
 export type EditableSetting = (typeof EDITABLE_SETTINGS)[number];
 const overrides: Partial<Record<EditableSetting, string>> = {};
 export function setOverrides(o: Partial<Record<EditableSetting, string>>) {

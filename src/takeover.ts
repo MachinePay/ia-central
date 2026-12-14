@@ -7,7 +7,7 @@ import { answerOwner, ownerReplyTarget } from './owner/assistant.js';
 import { findWaThread, saveOutbound, setThread, upsertContact, upsertThread } from './domain/repo.js';
 import type { InboundEvent, Thread } from './domain/types.js';
 import { q } from './lib/db.js';
-import { instanceRole } from './lib/env.js';
+import { centralInstance, instanceRole } from './lib/env.js';
 import { logger } from './lib/logger.js';
 import { cancelPendingRespond } from './lib/queues.js';
 import { keys, redis } from './lib/redis.js';
@@ -88,6 +88,8 @@ export async function handleWhatsappFromMe(instance: string, p: { jid: string; t
   const selfChat = own ? normalizePhone(own) === normalizePhone(p.jid) : isGabrielPhone(p.jid);
   if (selfChat) {
     if (old) return; // pedido antigo reenviado: nao responde de novo
+    // com o numero da IA (Maestro) ligado, o "Voce" de cada numero fica quieto: fala-se com o Maestro so pelo numero dele
+    if (centralInstance()) return;
     if (!p.text && p.media) p = { ...p, text: await mediaToText(instance, p.media) };
     if (!p.text) return;
     if (await handleSentinelCommand(normalizePhone(p.jid), p.text)) return; // ok 42, /status, /custos...

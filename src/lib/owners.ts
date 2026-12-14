@@ -1,5 +1,5 @@
 import { fetchInstances } from '../channels/whatsapp/evolution.js';
-import { env, instanceRoles } from './env.js';
+import { env, instanceRoles, setting } from './env.js';
 import { normalizePhone, phoneVariants } from './phone.js';
 import { redis } from './redis.js';
 
@@ -49,4 +49,16 @@ export async function ownerInstanceOf(phone: string): Promise<string | undefined
   return undefined;
 }
 
-export const isOwnerPhone = async (phone: string) => (await ownerInstanceOf(phone)) !== undefined;
+/** Numeros escolhidos em Configuracoes para falar com o Maestro (vazio = nenhuma lista: valem os donos). */
+export const maestroNumeros = () => setting('MAESTRO_NUMEROS').split(/[,;\s]+/).map((s) => normalizePhone(s)).filter((s) => s.length >= 10);
+
+/** O Maestro responde este numero? Com lista: so quem esta nela. Sem lista: so os donos. */
+export async function maestroAtende(phone: string): Promise<boolean> {
+  const p = normalizePhone(phone);
+  if (!p) return false;
+  const lista = maestroNumeros();
+  if (lista.length) return lista.some((n) => phoneVariants(n).includes(p));
+  return (await ownerInstanceOf(p)) !== undefined;
+}
+
+export const isOwnerPhone =async (phone: string) => (await ownerInstanceOf(phone)) !== undefined;
