@@ -1,5 +1,5 @@
 import { experimental_transcribe as transcribe, generateText } from 'ai';
-import { model, transcriptionModel } from './lib/llm.js';
+import { transcriptionModel, withFallback } from './lib/llm.js';
 import type { MediaItem } from './domain/types.js';
 import { maskSensitive as maskText } from './guardrails/mask.js';
 import { logger } from './lib/logger.js';
@@ -39,25 +39,25 @@ export async function describeMedia(item: MediaItem, base64: string | undefined,
       return `[Áudio transcrito, ${item.seconds ?? Math.round(r.durationInSeconds ?? 0)} s]: ${maskSensitive(r.text.trim())}`;
     }
     if (item.kind === 'image') {
-      const { text } = await generateText({
-        model: model('vision').model,
+      const { text } = await withFallback('vision', ({ model }) => generateText({
+        model,
         messages: [{ role: 'user', content: [
           { type: 'text', text: IMAGE_PROMPT },
           { type: 'image', image: base64, mediaType: item.mimeType ?? 'image/jpeg' },
         ] }],
         maxRetries: 1,
-      });
+      }));
       return `[Imagem: ${maskSensitive(text.trim())}]`;
     }
     if (item.kind === 'pdf') {
-      const { text } = await generateText({
-        model: model('vision').model,
+      const { text } = await withFallback('vision', ({ model }) => generateText({
+        model,
         messages: [{ role: 'user', content: [
           { type: 'text', text: PDF_PROMPT },
           { type: 'file', data: base64, mediaType: 'application/pdf', filename: item.fileName },
         ] }],
         maxRetries: 1,
-      });
+      }));
       return `[PDF "${item.fileName ?? 'documento.pdf'}": ${maskSensitive(text.trim())}]`;
     }
   } catch (e) {
