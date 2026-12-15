@@ -54,15 +54,13 @@ export async function requestApproval(o: {
   // liberar jogada do suporte: o Gabriel e o Leo decidem pelo proprio "Voce" (o aviso acima cai no numero do suporte)
   if (o.action === 'MACHINE_CREDIT') {
     const { instanceRoles } = await import('../lib/env.js');
-    const { ownPhone } = await import('../lib/owners.js');
-    const { sendText } = await import('../channels/whatsapp/evolution.js');
+    const { notifyInstanceOwner } = await import('../delivery.js');
     const txt = `${text}
 
 Para decidir daqui: responda "${a.code} 1" para liberar ou "${a.code} 2" para recusar.`;
     for (const [inst, role] of instanceRoles()) {
       if (role !== 'GABRIEL' || inst === thread.instance) continue;
-      const to = await ownPhone(inst).catch(() => undefined);
-      if (to) await sendText(inst, to, txt).catch((e) => logger.warn({ err: String(e), inst }, 'aviso de liberar jogada nao enviado'));
+      await notifyInstanceOwner(inst, txt).catch((e) => logger.warn({ err: String(e), inst }, 'aviso de liberar jogada nao enviado'));
     }
   }
   if (msgId) await q(`UPDATE pending_approvals SET notify_msg_id = $2 WHERE id = $1`, [a.id, msgId]);

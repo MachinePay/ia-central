@@ -1,7 +1,6 @@
-import { sendText } from '../channels/whatsapp/evolution.js';
 import { notifyInstanceOwner } from '../delivery.js';
 import { maquinasAgarraMais, OFFLINE_KEY, offlineDesde } from '../integrations/suporte.js';
-import { instanceRoles } from '../lib/env.js';
+import { centralInstance, instanceRoles } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
 import { ownPhone } from '../lib/owners.js';
 import { redis } from '../lib/redis.js';
@@ -36,11 +35,12 @@ export async function vigiarMaquinas(): Promise<void> {
     caiu.length ? `⚠️ Máquina${caiu.length > 1 ? 's' : ''} da AgarraMais offline:\n${caiu.map((x) => `• ${x}`).join('\n')}\nQuem pagar nelas não recebe a jogada (o Pix/cartão expira e é estornado). Vale acionar o técnico.` : '',
     voltou.length ? `✅ Voltaram a ficar online: ${voltou.join(', ')}.` : '',
   ].filter(Boolean).join('\n\n');
-  // Gabriel e Leo (o proprio "Voce" de cada um) e o numero do suporte
+  // Gabriel, Leo e o dono do numero do suporte: pelo Maestro (numero da IA); sem ele, no "Voce" de cada um
+  const enviados = new Set<string>();
   for (const [inst, role] of instanceRoles()) {
-    if (role !== 'GABRIEL') continue;
+    if (role !== 'GABRIEL' && inst !== 'suporte') continue;
     const to = await ownPhone(inst).catch(() => undefined);
-    if (to) await sendText(inst, to, txt).catch((e) => logger.warn({ err: String(e), inst }, 'aviso de maquina offline nao enviado'));
+    if (to && centralInstance()) { if (enviados.has(to)) continue; enviados.add(to); }
+    await notifyInstanceOwner(inst, txt).catch((e) => logger.warn({ err: String(e), inst }, 'aviso de maquina offline nao enviado'));
   }
-  if (instanceRoles().has('suporte')) await notifyInstanceOwner('suporte', txt).catch(() => undefined);
 }

@@ -6,7 +6,7 @@ import type { InboundEvent } from '../domain/types.js';
 import { q } from '../lib/db.js';
 import { normalizePhone } from '../lib/phone.js';
 import { notifyGabriel } from '../delivery.js';
-import { env, instanceRoles, personaFor, setting } from '../lib/env.js';
+import { centralInstance, env, instanceRoles, personaFor, setting } from '../lib/env.js';
 import { acharProduto, criarOrcamento, formaLabel, gerarPedido, girakids, opcoesPagamento, resumoPedido, type ClientePedido, type ItemPedido, type PedidoResumo } from './girakids.js';
 
 /**
@@ -96,7 +96,7 @@ ${completo.pagamentoLink}`, 'link');
 /** Aviso de pedido novo no numero cadastrado (GIRAKIDS_AVISO_PEDIDOS), ou no "Voce" do numero de quem vendeu. */
 async function avisarPedido(texto: string, via?: string) {
   const aviso = setting('GIRAKIDS_AVISO_PEDIDOS').replace(/\D/g, '');
-  if (aviso && via) await sendText(via, aviso, texto).catch(() => notifyGabriel(texto, via));
+  if (aviso && via) await sendText(centralInstance() ?? via, aviso, texto).catch(() => notifyGabriel(texto, via));
   else await notifyGabriel(texto, via);
 }
 

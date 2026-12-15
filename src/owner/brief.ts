@@ -126,7 +126,7 @@ export async function sendDailyBrief(kind: 'manha' | 'noite' = 'manha'): Promise
     if (!self) continue;
     if (central && self === gabriel) continue; // o Gabriel ja recebeu o resumo completo pelo orquestrador
     const withSentinel = self === gabriel; // o numero do Gabriel tambem leva o Sentinela
-    await send(b.instance, self, [`${hello}, ${b.name}. Resumo de ${date}:`, b.text, withSentinel ? sentinel : ''].filter(Boolean).join('\n\n'));
+    await send(central ?? b.instance, self, [`${hello}, ${b.name}. Resumo de ${date}:`, b.text, withSentinel ? sentinel : ''].filter(Boolean).join('\n\n'));
   }
   logger.info({ sent: out.length }, 'resumo do dia enviado');
   return out;

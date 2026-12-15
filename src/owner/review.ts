@@ -1,10 +1,9 @@
 import { generateText } from 'ai';
-import { sendText } from '../channels/whatsapp/evolution.js';
+import { notifyInstanceOwner } from '../delivery.js';
 import { q } from '../lib/db.js';
 import { env, instanceRoles, personaFor } from '../lib/env.js';
 import { addCost, costUsd, model } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
-import { ownPhone } from '../lib/owners.js';
 
 /**
  * Revisao semanal do Maestro: le os pedidos da semana (tela "Maestro") e aponta o que corrigir:
@@ -43,8 +42,7 @@ export async function weeklyMaestroReview(send = true): Promise<string> {
   if (send) {
     for (const [inst, role] of instanceRoles()) {
       if (role !== 'GABRIEL') continue;
-      const to = await ownPhone(inst).catch(() => undefined);
-      if (to) await sendText(inst, to, text).catch((e) => logger.warn({ err: String(e), inst }, 'revisao do Maestro nao enviada'));
+      await notifyInstanceOwner(inst, text).catch((e) => logger.warn({ err: String(e), inst }, 'revisao do Maestro nao enviada'));
     }
   }
   return text;

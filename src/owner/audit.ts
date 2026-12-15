@@ -1,11 +1,10 @@
 import { generateObject } from 'ai';
 import { z } from 'zod';
-import { sendText } from '../channels/whatsapp/evolution.js';
+import { notifyInstanceOwner } from '../delivery.js';
 import { q } from '../lib/db.js';
 import { env, instanceRoles } from '../lib/env.js';
 import { addCost, costUsd, withFallback } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
-import { ownPhone } from '../lib/owners.js';
 
 /**
  * Revisao diaria: um modelo leve le as conversas que a IA atendeu nas ultimas 24 h e aponta os erros
@@ -69,8 +68,7 @@ export async function auditarConversas(send = true): Promise<{ conversas: number
   if (send && threads.length) {
     for (const [inst, role] of instanceRoles()) {
       if (role !== 'GABRIEL') continue;
-      const to = await ownPhone(inst).catch(() => undefined);
-      if (to) await sendText(inst, to, texto).catch((e) => logger.warn({ err: String(e), inst }, 'revisao diaria nao enviada'));
+      await notifyInstanceOwner(inst, texto).catch((e) => logger.warn({ err: String(e), inst }, 'revisao diaria nao enviada'));
     }
   }
   return { conversas: threads.length, problemas: achados.length, texto };

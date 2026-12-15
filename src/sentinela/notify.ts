@@ -2,7 +2,7 @@ import { generateObject } from 'ai';
 import { z } from 'zod';
 import { sendText } from '../channels/whatsapp/evolution.js';
 import { one, q } from '../lib/db.js';
-import { approvalInstance, env, instanceRoles } from '../lib/env.js';
+import { approvalInstance, centralInstance, env, instanceRoles } from '../lib/env.js';
 import { redis } from '../lib/redis.js';
 import { addCost, costUsd, withFallback } from '../lib/llm.js';
 import { logger } from '../lib/logger.js';
@@ -17,7 +17,8 @@ export type AlertContact = {
   quiet_start: string | null; quiet_end: string | null; escalation_level: number; verified_at: Date | null; active: boolean;
 };
 
-export const alertInstance = () => env.SENTINEL_INSTANCE || approvalInstance();
+/** Alertas saem pelo Maestro (numero da IA) quando ele existe; sem ele, pela instancia escolhida ou a das aprovacoes. */
+export const alertInstance = () => centralInstance() || env.SENTINEL_INSTANCE || approvalInstance();
 
 export async function sendAlert(phone: string, text: string) {
   const first = alertInstance();
