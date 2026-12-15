@@ -8,6 +8,7 @@ import { getThread, lastInboundId, setThread } from '../domain/repo.js';
 import type { Agent, Specialist, Thread } from '../domain/types.js';
 import { one, q } from '../lib/db.js';
 import { emojisAllowed, env, inicioDoTurno, numberOf, numberRule, personaFor, setting } from '../lib/env.js';
+import { corrigeSaudacao, saudacaoAgora } from '../lib/util.js';
 import { cleanHumanText, stripEmojis } from '../channels/whatsapp/format.js';
 import { sendPresence } from '../channels/whatsapp/evolution.js';
 import { addCost, costToday, costUsd } from '../lib/llm.js';
@@ -167,7 +168,7 @@ async function respond(threadId: string, started: number) {
         const nome = personaAtendimento(thread.instance).name;
         const exemplo = roteiroDo(thread.instance) ? `aqui é o ${nome}, assessor do Léo` : `aqui é o ${nome}, eu atendo no turno das ${h.inicio} às ${h.fim}`;
         decision.internalNote = `${decision.internalNote ?? ''}
-PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento normal (bom dia, boa tarde ou boa noite, conforme a hora) e se apresente numa frase curta, ex.: "${exemplo}". Depois responda o que ela pediu. Nas próximas mensagens não se apresente de novo.`.trim();
+PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com "${saudacaoAgora(env.TIMEZONE)}" (é a hora de Brasília agora) e se apresente numa frase curta, ex.: "${exemplo}". Depois responda o que ela pediu. Nas próximas mensagens não se apresente de novo.`.trim();
       }
     }
   }
@@ -284,6 +285,8 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
   }
   await redis.del(emptyKey(threadId, lastSeen));
 
+  // saudacao sempre pela hora de Brasilia (o modelo dizia "boa tarde" as 11h55: teste real de 15/12)
+  if (reply) reply = corrigeSaudacao(reply, saudacaoAgora(env.TIMEZONE));
   const check = await checkOutput({
     // o que ja foi mandado nesta conversa (IA ou equipe) tambem e fonte: ja passou pela trava ou veio de gente.
     // Sem isso, repetir "temos 27mm e 32mm" sem chamar a ferramenta de novo virava "tenho em." (teste real de 15/12)

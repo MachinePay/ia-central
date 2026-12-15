@@ -33,3 +33,14 @@ export function fence(tag: string, text: string): string {
   const safe = String(text ?? '').replace(new RegExp(`</?${tag}>`, 'gi'), '');
   return `<${tag}>${safe}</${tag}>`;
 }
+
+/** "bom dia" ate 12h, "boa tarde" ate 18h, "boa noite" depois, sempre no fuso dado (Brasilia). */
+export function saudacaoAgora(tz = 'America/Sao_Paulo', at = new Date()): 'bom dia' | 'boa tarde' | 'boa noite' {
+  const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(at)) % 24;
+  return h >= 5 && h < 12 ? 'bom dia' : h >= 12 && h < 18 ? 'boa tarde' : 'boa noite';
+}
+
+/** Troca "bom dia/boa tarde/boa noite" errado pela saudacao certa da hora (mantem maiuscula). */
+export function corrigeSaudacao(texto: string, certa: string): string {
+  return texto.replace(/\b(bom dia|boa tarde|boa noite)\b/gi, (m) => (m[0] === m[0].toUpperCase() ? certa[0].toUpperCase() + certa.slice(1) : certa));
+}

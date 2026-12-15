@@ -47,3 +47,17 @@ describe('cumprimento x pedido (teste real de 15/12)', async () => {
     for (const t of ['e ai vou receber meu dinheiro de volta?', 'oi paguei e nao liberou', 'bom dia, quanto ta a capsula?', 'ok mas e o frete?']) expect(isSmallTalk(t), t).toBe(false);
   });
 });
+
+describe('saudacao pela hora de Brasilia', async () => {
+  const { saudacaoAgora, corrigeSaudacao } = await import('../src/lib/util.ts');
+  it('hora certa', () => {
+    expect(saudacaoAgora('America/Sao_Paulo', new Date('2026-12-15T14:55:00Z'))).toBe('bom dia'); // 11h55 em Brasilia
+    expect(saudacaoAgora('America/Sao_Paulo', new Date('2026-12-15T18:10:00Z'))).toBe('boa tarde');
+    expect(saudacaoAgora('America/Sao_Paulo', new Date('2026-12-15T23:30:00Z'))).toBe('boa noite');
+    expect(saudacaoAgora('America/Sao_Paulo', new Date('2026-12-16T05:00:00Z'))).toBe('boa noite'); // 2h
+  });
+  it('troca a errada', () => {
+    expect(corrigeSaudacao('boa tarde, aqui é o Gustavo', 'bom dia')).toBe('bom dia, aqui é o Gustavo');
+    expect(corrigeSaudacao('Boa noite! tudo bem?', 'bom dia')).toBe('Bom dia! tudo bem?');
+  });
+});
