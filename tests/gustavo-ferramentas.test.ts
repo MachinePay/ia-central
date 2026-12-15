@@ -48,3 +48,9 @@ it('mensalidade do Gustavo aceita a conta do cliente (com confirmacao)', async (
   expect(Object.keys(shape)).toEqual(expect.arrayContaining(['conta', 'confirmado']));
   expect(t.minha_mensalidade.description).toContain('R$ 40 por máquina');
 });
+
+it('diagnostico serve para quem joga (pelo local) e para o dono do ponto', async () => {
+  const { assessorTools } = await import('../src/tools/index.js');
+  const t: any = assessorTools({ thread: { id: 't', instance: 'nucleo', company_slug: 'x' }, contact: { id: 'c' }, agent: 'CLARA' } as any);
+  expect(Object.keys(t.diagnostico_maquina.inputSchema.shape)).toEqual(expect.arrayContaining(['local', 'conta', 'ponto', 'horario', 'valor']));
+});

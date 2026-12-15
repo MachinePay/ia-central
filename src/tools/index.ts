@@ -940,19 +940,20 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
       }),
     }),
     diagnostico_maquina: tool({
-      description: 'Pagamento que não chega, máquina sem receber pix ou offline (cliente MachinePay): acha a máquina pela CONTA do cliente e pelo PONTO (nome do caixa; o cliente chama de ponto) e confere no sistema se está offline ou com internet oscilando, o último pagamento, se o pulso chegou e o último pulso. Manda o resumo para o Gabriel sozinho. Sem a conta, tenta achar pelo telefone desta conversa. Não precisa do número nem do nome da máquina.',
+      description: 'Pagamento que não chegou ou não liberou, pix que não entra, máquina offline. Serve para QUEM JOGA (passe local: onde fica e qual máquina é, ex. "shopping tatuapé grua pokemon"; mais horário e valor do pix) e para o DONO DO PONTO (passe conta e ponto). Busca aproximada; confere offline/internet oscilando, último pagamento, se o pulso chegou e o último pulso, e manda o resumo ao Gabriel sozinho.',
       inputSchema: z.object({
-        conta: z.string().max(80).optional().describe('nome da conta do cliente na MachinePay (como ele se identifica)'),
-        ponto: z.string().max(80).optional().describe('nome do ponto ou caixa que o cliente disse'),
-        horario: z.string().max(20).optional().describe('horário do pagamento que não chegou, se o cliente disse'),
-        valor: z.number().optional(),
+        local: z.string().max(120).optional().describe('quem joga: onde fica a máquina (shopping, cidade, lugar) e qual é (grua, take ball, pokémon...)'),
+        conta: z.string().max(80).optional().describe('dono do ponto: nome da conta dele na MachinePay'),
+        ponto: z.string().max(80).optional().describe('dono do ponto: nome do ponto ou caixa'),
+        horario: z.string().max(20).optional().describe('horário do pagamento que não liberou'),
+        valor: z.number().optional().describe('valor do pagamento em R$'),
       }),
-      execute: wrap(ctx, 'diagnostico_maquina', async ({ conta, ponto, horario, valor }) => {
+      execute: wrap(ctx, 'diagnostico_maquina', async ({ local, conta, ponto, horario, valor }) => {
         let nomeConta = conta?.trim();
-        if (!nomeConta && ctx.contact.phone) nomeConta = (await gkPorTelefone(ctx.contact.phone).catch(() => []))[0]?.nome;
-        if (!nomeConta) return { achou: false, orientacao: 'Pergunte o nome da conta dele na MachinePay e o nome do ponto (caixa). Não peça número nem nome da máquina.' };
-        const d = await diagnosticoMaquina({ conta: nomeConta, ponto, horario, valor });
-        if ('erro' in d || !d.achou) return { ...d, orientacao: 'NÃO mande lista de máquinas nem de pontos para o cliente. Se ainda não perguntou, pergunte UMA vez como o nome da conta ou do ponto aparece no app. Se já perguntou e de novo não achou, não peça mais: passe o suporte técnico (Gabriel e Mateus, do roteiro).' };
+        if (!nomeConta && !local && ctx.contact.phone) nomeConta = (await gkPorTelefone(ctx.contact.phone).catch(() => []))[0]?.nome;
+        if (!nomeConta && !local) return { achou: false, orientacao: 'Pergunte numa mensagem só: onde fica a máquina (shopping, cidade, lugar), qual máquina é, e o horário e o valor do pix. Se a pessoa for dona do ponto, peça o nome da conta e do ponto. Não peça número da máquina.' };
+        const d = await diagnosticoMaquina({ conta: nomeConta, ponto, local, horario, valor });
+        if ('erro' in d || !d.achou) return { ...d, orientacao: 'NÃO mande lista de máquinas nem de pontos para o cliente. Se ainda não perguntou, pergunte UMA vez mais detalhe (quem joga: o lugar e qual máquina, horário e valor; dono do ponto: como a conta ou o ponto aparecem no app). Se já perguntou e de novo não achou, não peça mais: passe o suporte técnico (Gabriel e Mateus, do roteiro).' };
         const chave = `diag-gabriel:${ctx.thread.id}:${ponto ?? ''}`;
         if (await redis.set(chave, '1', 'EX', 1200, 'NX')) {
           const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';

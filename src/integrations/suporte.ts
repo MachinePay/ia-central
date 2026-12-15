@@ -1,7 +1,7 @@
 import * as cp from './plataformas/compactPayService.js';
 import * as mc from './plataformas/machineCoinService.js';
 import * as mp from './plataformas/machinePayService.js';
-import { enviarCredito, listarMaquinasDoCliente, statusMaquina, type Maquina, type Plataforma } from './maquinas.js';
+import { enviarCredito, listarMaquinas, listarMaquinasDoCliente, statusMaquina, type Maquina, type Plataforma } from './maquinas.js';
 
 /**
  * Suporte da AgarraMais: acha a maquina que o cliente usou e confere NO SISTEMA (MachinePay, Machine Coin ou CompactPay)
@@ -199,19 +199,35 @@ export function acharPonto<T extends { nome: string }>(maquinas: T[], ponto?: st
  * ou offline, internet oscilando (pagamento que expirou com a maquina sem internet), ultimo pagamento e se o pulso
  * chegou, e o ultimo pulso que chegou. O resumo vai para o Gabriel.
  */
-export async function diagnosticoMaquina(o: { conta: string; ponto?: string; horario?: string; valor?: number }) {
-  const conta = o.conta.trim();
-  if (conta.length < 3) return { erro: 'Falta o nome da conta do cliente.' };
-  const filtro = { source: `aprox:${junto(conta)}`, test: (nome: string) => notaNome(conta, nome) >= 0.75 };
-  const candidatas = (await listarMaquinasDoCliente(filtro).catch(() => [] as Maquina[]))
-    .filter((m) => !/teste|machinepaynew|confrapag/i.test(m.nome));
-  // a conta mais parecida (e as quase iguais a ela)
-  const contas = maisParecidos([...new Set(candidatas.map((m) => m.cliente ?? ''))], (c) => notaNome(conta, c));
-  const daConta = candidatas.filter((m) => contas.includes(m.cliente ?? ''));
-  if (!daConta.length) return { achou: false, motivo: `Não achei a conta "${conta}" na MachinePay.` };
-  const doPonto = acharPonto(daConta, o.ponto);
-  if (!doPonto.length) return { achou: false, motivo: `Achei a conta ${contas.join(' / ')}, mas nenhum ponto parecido com "${o.ponto}".` };
-  if (doPonto.length > 6) return { achou: false, motivo: `A conta ${contas.join(' / ')} tem ${doPonto.length} pontos: preciso do nome do ponto.` };
+export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; local?: string; horario?: string; valor?: number }) {
+  let doPonto: Maquina[];
+  let contaTxt: string;
+  const conta = o.conta?.trim() ?? '';
+  if (conta.length >= 3) {
+    // dono do ponto (operador): conta + ponto
+    const filtro = { source: `aprox:${junto(conta)}`, test: (nome: string) => notaNome(conta, nome) >= 0.75 };
+    const candidatas = (await listarMaquinasDoCliente(filtro).catch(() => [] as Maquina[]))
+      .filter((m) => !/teste|machinepaynew|confrapag/i.test(m.nome));
+    // a conta mais parecida (e as quase iguais a ela)
+    const contas = maisParecidos([...new Set(candidatas.map((m) => m.cliente ?? ''))], (c) => notaNome(conta, c));
+    const daConta = candidatas.filter((m) => contas.includes(m.cliente ?? ''));
+    if (!daConta.length) return { achou: false, motivo: `Não achei a conta "${conta}" na MachinePay.` };
+    doPonto = acharPonto(daConta, o.ponto ?? o.local);
+    contaTxt = contas.join(' / ');
+    if (!doPonto.length) return { achou: false, motivo: `Achei a conta ${contaTxt}, mas nenhum ponto parecido com "${o.ponto ?? o.local}".` };
+  } else {
+    // quem joga: nao sabe conta nem ponto; acha pelo local e pela maquina que descreveu, entre todas
+    const onde = [o.local, o.ponto].filter(Boolean).join(' ').trim();
+    if (onde.length < 3) return { erro: 'Falta onde fica a máquina (shopping, cidade, local) e qual máquina é.' };
+    const chaves = chavesDoLocal(onde);
+    const todas = (await Promise.all((['machinepay', 'machinecoin', 'compactpay'] as Plataforma[]).map((p) => listarMaquinas(p).catch(() => [] as Maquina[])))).flat()
+      .filter((m) => !/teste|machinepaynew|confrapag/i.test(m.nome));
+    doPonto = maisParecidos(todas, (m) => Math.max(notaNome(onde, m.nome), chaves.length ? notaNome([...chaves, onde].join(' '), m.nome) : 0));
+    contaTxt = [...new Set(doPonto.map((m) => m.cliente ?? '?'))].join(' / ');
+    if (!doPonto.length) return { achou: false, motivo: `Não achei máquina parecida com "${onde}".` };
+  }
+  if (doPonto.length > 8 && !o.horario && !o.valor) return { achou: false, motivo: `Achei ${doPonto.length} máquinas parecidas: preciso de mais detalhe (qual máquina, horário e valor do pagamento).` };
+  doPonto = doPonto.slice(0, 8);
   const um = async (m: Maquina) => {
   const [st, pags, desde] = await Promise.all([
     statusMaquina(m).catch(() => undefined),
@@ -243,11 +259,15 @@ export async function diagnosticoMaquina(o: { conta: string; ponto?: string; hor
   ].join('\n');
   return { ponto: m.nome, online, oscilando: online && expirados.length > 0, resumo, achou_pagamento_citado: doCliente ? linha(doCliente) : undefined };
   };
-  const maquinas = await Promise.all(doPonto.map(um));
+  let maquinas = await Promise.all(doPonto.map(um));
+  if (maquinas.length > 1 && (o.horario || o.valor)) {
+    const comPagamento = maquinas.filter((x) => x.achou_pagamento_citado);
+    if (comPagamento.length) maquinas = comPagamento;
+  }
   return {
     achou: true,
-    conta: contas.join(' / '),
+    conta: contaTxt,
     maquinas: maquinas.map(({ resumo, ...r }) => ({ ...r, resumo })),
-    resumo: [`Conta ${contas.join(' / ')}${o.ponto ? ` · ponto "${o.ponto}"` : ''}`, ...maquinas.map((x) => x.resumo)].join('\n\n'),
+    resumo: [`Conta ${contaTxt}${o.ponto || o.local ? ` · cliente disse "${[o.ponto, o.local].filter(Boolean).join(', ')}"` : ''}`, ...maquinas.map((x) => x.resumo)].join('\n\n'),
   };
 }
