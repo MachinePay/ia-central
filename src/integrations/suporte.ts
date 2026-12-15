@@ -140,18 +140,57 @@ export async function liberarJogada(maquinaId: string, valor: number) {
 
 // ------------------------------------------------------------------ diagnostico para o cliente MachinePay (Gustavo)
 const nrmTxt = (t: string) => norm(t).replace(/[^a-z0-9]+/g, ' ').trim();
-const escRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const junto = (t: string) => nrmTxt(t).replace(/ /g, '');
 
-/** O ponto (= caixa) que o cliente disse, entre as maquinas da conta: igual, contido ou com as mesmas palavras. */
+/** Distancia de edicao (Levenshtein). */
+function distancia(a: string, b: string): number {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let ant = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, ant + (a[i - 1] === b[j - 1] ? 0 : 1));
+      ant = t;
+    }
+  }
+  return d[b.length];
+}
+/** 0..1: quanto as duas palavras se parecem (1 = iguais; uma comecando com a outra conta como bem parecida). */
+function parecido(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a))) return 0.9;
+  return 1 - distancia(a, b) / Math.max(a.length, b.length);
+}
+
+/**
+ * Nota 0..1 de quanto o que o cliente escreveu bate com um nome do sistema, com arredondamento: ignora acento, espaco
+ * e pontuacao ("AgarraMais" = "Agarra Mais"), aceita erro pequeno de digitacao e vale se cada palavra dita estiver no nome.
+ */
+export function notaNome(dito: string, nome: string): number {
+  const dj = junto(dito); const nj = junto(nome);
+  if (!dj || !nj) return 0;
+  if (dj === nj) return 1;
+  if (dj.length >= 4 && nj.includes(dj)) return 0.95;
+  const inteiro = parecido(dj, nj);
+  const palavras = nrmTxt(dito).split(' ').filter((w) => w.length >= 2 && !/^(do|da|de|dos|das|o|a|ponto|caixa|maquina|conta|loja|shopping)$/.test(w));
+  const doNome = nrmTxt(nome).split(' ');
+  const porPalavra = palavras.length ? palavras.reduce((s, w) => s + Math.max(...doNome.map((n) => parecido(w, n)), nj.includes(w) && w.length >= 3 ? 0.9 : 0), 0) / palavras.length : 0;
+  return Math.max(inteiro, porPalavra);
+}
+
+/** Os de nota mais alta, se passarem do corte (empates e quase-empates ficam juntos). */
+export function maisParecidos<T>(itens: T[], nota: (t: T) => number, corte = 0.75): T[] {
+  const n = itens.map((t) => ({ t, v: nota(t) })).filter((x) => x.v >= corte);
+  if (!n.length) return [];
+  const top = Math.max(...n.map((x) => x.v));
+  return n.filter((x) => (top === 1 ? x.v === 1 : x.v >= top - 0.05)).map((x) => x.t);
+}
+
+/** O ponto (= caixa) que o cliente disse, entre as maquinas da conta, com arredondamento. Sem ponto: todas. */
 export function acharPonto<T extends { nome: string }>(maquinas: T[], ponto?: string): T[] {
   if (!ponto?.trim()) return maquinas;
-  const p = nrmTxt(ponto);
-  const exato = maquinas.filter((m) => nrmTxt(m.nome) === p);
-  if (exato.length) return exato;
-  const contem = maquinas.filter((m) => nrmTxt(m.nome).includes(p) || p.includes(nrmTxt(m.nome)));
-  if (contem.length) return contem;
-  const palavras = p.split(' ').filter((w) => w.length >= 3);
-  return maquinas.filter((m) => palavras.length && palavras.every((w) => nrmTxt(m.nome).includes(w)));
+  return maisParecidos(maquinas, (m) => notaNome(ponto, m.nome));
 }
 
 /**
@@ -163,18 +202,17 @@ export function acharPonto<T extends { nome: string }>(maquinas: T[], ponto?: st
 export async function diagnosticoMaquina(o: { conta: string; ponto?: string; horario?: string; valor?: number }) {
   const conta = o.conta.trim();
   if (conta.length < 3) return { erro: 'Falta o nome da conta do cliente.' };
-  const daConta = (await listarMaquinasDoCliente(new RegExp(escRe(conta), 'i')).catch(() => [] as Maquina[]))
+  const filtro = { source: `aprox:${junto(conta)}`, test: (nome: string) => notaNome(conta, nome) >= 0.75 };
+  const candidatas = (await listarMaquinasDoCliente(filtro).catch(() => [] as Maquina[]))
     .filter((m) => !/teste|machinepaynew|confrapag/i.test(m.nome));
-  if (!daConta.length) return { achou: false, motivo: `Não achei máquinas na conta "${conta}".` };
+  // a conta mais parecida (e as quase iguais a ela)
+  const contas = maisParecidos([...new Set(candidatas.map((m) => m.cliente ?? ''))], (c) => notaNome(conta, c));
+  const daConta = candidatas.filter((m) => contas.includes(m.cliente ?? ''));
+  if (!daConta.length) return { achou: false, motivo: `Não achei a conta "${conta}" na MachinePay.` };
   const doPonto = acharPonto(daConta, o.ponto);
-  if (doPonto.length !== 1) {
-    return {
-      achou: false,
-      motivo: o.ponto ? `Não achei um ponto só com "${o.ponto}" nessa conta.` : 'A conta tem mais de um ponto.',
-      pontos_da_conta: daConta.slice(0, 15).map((m) => `${m.nome} (${m.online ? 'online' : 'offline'})`),
-    };
-  }
-  const m = doPonto[0];
+  if (!doPonto.length) return { achou: false, motivo: `Achei a conta ${contas.join(' / ')}, mas nenhum ponto parecido com "${o.ponto}".` };
+  if (doPonto.length > 6) return { achou: false, motivo: `A conta ${contas.join(' / ')} tem ${doPonto.length} pontos: preciso do nome do ponto.` };
+  const um = async (m: Maquina) => {
   const [st, pags, desde] = await Promise.all([
     statusMaquina(m).catch(() => undefined),
     pagamentosDaMaquina(m).catch(() => [] as Pagamento[]),
@@ -197,11 +235,19 @@ export async function diagnosticoMaquina(o: { conta: string; ponto?: string; hor
     : expirados.length ? `online agora, mas OSCILANDO (${expirados.length} pagamento(s) expirado(s) por falta de internet, o último às ${expirados[0].quando})` : 'online';
   const wifi = (st as any)?.wifi ? ` · sinal wifi ${(st as any).wifi}` : '';
   const resumo = [
-    `Conta ${m.cliente ?? conta} · ponto ${m.nome} (${m.plataforma === 'machinepay' ? 'MachinePay' : m.plataforma === 'compactpay' ? 'CompactPay' : 'Machine Coin'} ${m.id})`,
+    `Ponto ${m.nome} (${m.plataforma === 'machinepay' ? 'MachinePay' : m.plataforma === 'compactpay' ? 'CompactPay' : 'Machine Coin'} ${m.id})`,
     `Internet: ${internet}${wifi}`,
     `Último pagamento: ${linha(ultimo)}`,
     `Último pulso que chegou: ${ultimoPulso ? `${ultimoPulso.quando} · R$ ${ultimoPulso.valor.toFixed(2).replace('.', ',')}` : 'nenhum hoje nem ontem'}`,
     ...(o.horario || o.valor ? [`Pagamento que o cliente citou (${[o.horario, o.valor ? `R$ ${o.valor}` : ''].filter(Boolean).join(', ')}): ${doCliente ? linha(doCliente) : 'não achei no sistema'}`] : []),
   ].join('\n');
-  return { achou: true, online, oscilando: online && expirados.length > 0, resumo, ultimos_pagamentos: reais.slice(0, 5).map(linha) };
+  return { ponto: m.nome, online, oscilando: online && expirados.length > 0, resumo, achou_pagamento_citado: doCliente ? linha(doCliente) : undefined };
+  };
+  const maquinas = await Promise.all(doPonto.map(um));
+  return {
+    achou: true,
+    conta: contas.join(' / '),
+    maquinas: maquinas.map(({ resumo, ...r }) => ({ ...r, resumo })),
+    resumo: [`Conta ${contas.join(' / ')}${o.ponto ? ` · ponto "${o.ponto}"` : ''}`, ...maquinas.map((x) => x.resumo)].join('\n\n'),
+  };
 }

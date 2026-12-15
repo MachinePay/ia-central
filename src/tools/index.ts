@@ -923,7 +923,7 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
         if (!nomeConta && ctx.contact.phone) nomeConta = (await gkPorTelefone(ctx.contact.phone).catch(() => []))[0]?.nome;
         if (!nomeConta) return { achou: false, orientacao: 'Pergunte o nome da conta dele na MachinePay e o nome do ponto (caixa). Não peça número nem nome da máquina.' };
         const d = await diagnosticoMaquina({ conta: nomeConta, ponto, horario, valor });
-        if ('erro' in d || !d.achou) return { ...d, orientacao: 'pontos_da_conta' in d && d.pontos_da_conta?.length ? 'Pergunte qual destes pontos é o dele (diga os nomes).' : 'Confirme com o cliente o nome da conta e do ponto, como aparece no app.' };
+        if ('erro' in d || !d.achou) return { ...d, orientacao: 'NÃO mande lista de máquinas nem de pontos para o cliente. Se ainda não perguntou, pergunte UMA vez como o nome da conta ou do ponto aparece no app. Se já perguntou e de novo não achou, não peça mais: passe o suporte técnico (Gabriel e Mateus, do roteiro).' };
         const chave = `diag-gabriel:${ctx.thread.id}:${ponto ?? ''}`;
         if (await redis.set(chave, '1', 'EX', 1200, 'NX')) {
           const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
@@ -931,7 +931,7 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
         }
         return {
           ...d, resumo_enviado_ao_gabriel: true,
-          orientacao: 'Explique ao cliente em palavras simples o que viu (offline, internet oscilando, último pagamento e se o pulso chegou), sem jargão. Offline ou oscilando: peça para conferir a internet do ponto (roteador, chip ou wifi) e religar a máquina. Se continuar, ou se ele pedir ligação, passe o contato do Gabriel e do Mateus que está no roteiro. Não diga que vai confirmar com o Leonardo: isso é suporte da MachinePay.',
+          orientacao: 'Explique ao cliente em palavras simples o que viu (offline, internet oscilando, último pagamento e se o pulso chegou), sem jargão e sem listar nomes de máquina. Se o ponto tem mais de uma máquina, fale só da que tem problema. Offline ou oscilando: peça para conferir a internet do ponto (roteador, chip ou wifi) e religar a máquina. Se continuar, ou se ele pedir ligação, passe o contato do Gabriel e do Mateus que está no roteiro. Não diga que vai confirmar com o Leonardo: isso é suporte da MachinePay.',
         };
       }),
     }),

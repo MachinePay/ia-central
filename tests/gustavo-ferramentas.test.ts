@@ -27,3 +27,16 @@ it('acha o ponto pelo nome que o cliente fala', async () => {
   expect(acharPonto(ms, 'padaria')).toEqual([]);
   expect(acharPonto(ms).length).toBe(3);
 });
+
+it('busca com arredondamento: conta e ponto parecidos', async () => {
+  const { notaNome, maisParecidos, acharPonto } = await import('../src/integrations/suporte.js');
+  expect(notaNome('AgarraMais', 'Agarra Mais')).toBe(1);
+  expect(notaNome('agara mais', 'Agarra Mais')).toBeGreaterThanOrEqual(0.75);
+  expect(notaNome('AgarraMais', 'Mais Saúde')).toBeLessThan(0.75);
+  expect(maisParecidos(['Agarra Mais', 'Agarra Mais Eventos', 'Bar do Zé'], (c) => notaNome('agarra mais', c))).toEqual(['Agarra Mais']);
+  const ms = [{ nome: 'Shop. Tatuapé - Grua 1' }, { nome: 'Shop. Tatuapé - Take Ball' }, { nome: 'Take Ball GRU T1' }, { nome: 'Boulevard Tatuape Grua' }];
+  expect(acharPonto(ms, 'tatuape').length).toBe(3);
+  expect(acharPonto(ms, 'shopping tatuape').map((m) => m.nome)).toEqual(['Shop. Tatuapé - Grua 1', 'Shop. Tatuapé - Take Ball', 'Boulevard Tatuape Grua']);
+  expect(acharPonto(ms, 'take bal gru').map((m) => m.nome)).toContain('Take Ball GRU T1');
+  expect(acharPonto(ms, 'padaria')).toEqual([]);
+});

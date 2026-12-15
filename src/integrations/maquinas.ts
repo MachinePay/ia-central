@@ -69,7 +69,10 @@ function comVendaDeHoje(html: string, rows: any[]): any[] {
 }
 
 /** Entra uma vez e le as maquinas de todos os clientes (5 por vez). Sem clientes, le as maquinas da propria conta. */
-async function lerPainelCompleto(p: Plataforma, soCliente?: RegExp): Promise<any[]> {
+/** Filtro de cliente: uma RegExp ou qualquer coisa com test() (ex.: busca aproximada pelo nome da conta). */
+export type FiltroCliente = { source: string; test(nome: string): boolean };
+
+async function lerPainelCompleto(p: Plataforma, soCliente?: FiltroCliente): Promise<any[]> {
   const svc: any = p === 'machinepay' ? mp : mc;
   const { cookies } = await svc.loginMachinePay();
   const base = painelBase(p);
@@ -129,7 +132,7 @@ async function lerMaquinas(p: Plataforma): Promise<Maquina[]> {
 
 /** So as maquinas de um cliente (ex.: AgarraMais): le so as paginas dele no painel, bem mais leve que listar tudo. */
 const cacheCliente = new Map<string, { at: number; list: Maquina[] }>();
-export async function listarMaquinasDoCliente(cliente: RegExp, fresh = false): Promise<Maquina[]> {
+export async function listarMaquinasDoCliente(cliente: FiltroCliente, fresh = false): Promise<Maquina[]> {
   const k = cliente.source;
   const hit = cacheCliente.get(k);
   if (!fresh && hit && Date.now() - hit.at < 2 * 60_000) return hit.list;
