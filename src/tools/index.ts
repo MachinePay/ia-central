@@ -968,11 +968,12 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
         // varias maquinas e o pagamento dele ainda nao apareceu: nao concluir nada (teste real de 15/12: dizia
         // "apareceu", depois "nao apareceu", depois "foi aprovado", olhando maquinas diferentes)
         const maqs = d.maquinas ?? [];
-        const achouPagamento = maqs.some((m) => m.achou_pagamento_citado);
+        // varias maquinas: so o valor nao basta para achar o pagamento dele (R$ 10 tem em varias); precisa do horario
+        const achouPagamento = maqs.some((m) => m.achou_pagamento_citado) && (maqs.length === 1 || !!horario);
         if (!achouPagamento && maqs.length > 1) {
           return {
             achou: true, varias_maquinas: maqs.length, resumo_enviado_ao_gabriel: true,
-            orientacao: (horario || valor)
+            orientacao: horario
               ? 'O pagamento que ele citou não apareceu em nenhuma máquina desse lugar. Não afirme nada sobre online/offline nem sobre outros pagamentos. Diga que não localizou esse pagamento no sistema, peça o print do comprovante e passe o suporte técnico (Gabriel e Mateus, do roteiro).'
               : 'Esse lugar tem mais de uma máquina e ainda não sei qual. Não afirme nada sobre pagamento nem sobre internet ainda. Pergunte só o que falta (mais ou menos que horas foi e o valor), uma vez.',
           };
