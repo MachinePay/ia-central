@@ -975,7 +975,7 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
             achou: true, varias_maquinas: maqs.length, resumo_enviado_ao_gabriel: true,
             orientacao: horario
               ? 'O pagamento que ele citou não apareceu em nenhuma máquina desse lugar. Não afirme nada sobre online/offline nem sobre outros pagamentos. Diga que não localizou esse pagamento no sistema, peça o print do comprovante e passe o suporte técnico (Gabriel e Mateus, do roteiro).'
-              : 'Esse lugar tem mais de uma máquina e ainda não sei qual. Não afirme nada sobre pagamento nem sobre internet ainda. Pergunte só o que falta (mais ou menos que horas foi e o valor), uma vez.',
+              : 'O LUGAR JÁ ESTÁ IDENTIFICADO (não pergunte o lugar, a cidade nem qual aeroporto de novo), mas ele tem mais de uma máquina. Falta só mais ou menos que horas foi: pergunte isso uma vez, com gentileza. Pix ou cartão é opcional: não insista. Assim que ele disser o horário, chame diagnostico_maquina de novo com o mesmo local, o horário e o valor. Não afirme nada sobre pagamento nem internet antes disso.',
           };
         }
         return {
