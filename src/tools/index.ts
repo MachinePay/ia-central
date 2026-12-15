@@ -1,7 +1,7 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { requestApproval, NEUTRAL_REPLY, type ApprovalAction } from '../approvals/approvals.js';
-import { deliver, iaRespondeSozinha, notifyGabriel, notifyInstanceOwner } from '../delivery.js';
+import { deliver, iaRespondeSozinha, notifyGabriel, notifyInstanceOwner, notifyOwnersOf } from '../delivery.js';
 import { logger } from '../lib/logger.js';
 import { recentMessages, saveOutbound, setThread } from '../domain/repo.js';
 import { sendImage, sendText } from '../channels/whatsapp/evolution.js';
@@ -895,6 +895,37 @@ function gabrielTools(ctx: ToolCtx): ToolSet {
     create_support_ticket: claraTools(ctx).create_support_ticket,
     search_knowledge_base: claraTools(ctx).search_knowledge_base,
     get_product_catalog: catalogTool(ctx),
+  };
+}
+
+/**
+ * Assessor (Gustavo, no numero do Leo): suporte MachinePay ate onde der, catalogo da Girakids e aviso aos donos.
+ * Sem base de conhecimento, sem lacuna que vira base, sem agendar e sem passar para outro agente.
+ */
+export function assessorTools(ctx: ToolCtx): ToolSet {
+  const clara = claraTools(ctx);
+  const { request_handoff: _h, report_knowledge_gap: _g, avisar_dono: _a, ...comuns } = shared(ctx);
+  void _h; void _g; void _a;
+  return {
+    ...comuns,
+    maquina_conferir: clara.maquina_conferir,
+    maquina_liberar_jogada: clara.maquina_liberar_jogada,
+    check_customer_status: clara.check_customer_status,
+    get_full_thread_context: gabrielTools(ctx).get_full_thread_context,
+    avisar_dono: tool({
+      description: 'Avisa o Léo e o Gabriel (pelo Maestro) quando você não consegue resolver, não sabe a resposta, ou o assunto precisa do Léo: agendar horário, reunião, visita ou ligação com ele, disponibilidade dele, condição especial, qualquer confirmação dele. Depois diga ao cliente só que vai confirmar com o Leonardo e retorna.',
+      inputSchema: z.object({
+        what: z.string().max(400).describe('o que a pessoa quer, em uma frase, com os dados que ela já passou (dia, hora, assunto)'),
+        urgency: z.enum(['LOW', 'MEDIUM', 'HIGH']).default('MEDIUM'),
+      }),
+      execute: wrap(ctx, 'avisar_dono', async ({ what, urgency }) => {
+        const key = `avisar-dono:${ctx.thread.id}`;
+        if (!(await redis.set(key, '1', 'EX', 1200, 'NX'))) return { ok: true, note: 'Já avisado há pouco. Diga só que vai confirmar com o Leonardo e retorna.' };
+        const who = ctx.contact.name ?? ctx.contact.phone ?? ctx.contact.email;
+        await notifyOwnersOf(ctx.thread.instance, `${urgency === 'HIGH' ? '🚨' : '🙋'} Gustavo (número do Léo): ${who}${ctx.contact.phone && ctx.contact.name ? ` (${ctx.contact.phone})` : ''} precisa de vocês: ${what}`);
+        return { ok: true, note: 'Avisado. Diga ao cliente só que vai confirmar com o Leonardo e retorna. Não confirme nada, não diga horário.' };
+      }),
+    }),
   };
 }
 

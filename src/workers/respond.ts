@@ -2,7 +2,8 @@ import type { Job } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { NEUTRAL_REPLY } from '../approvals/approvals.js';
 import { runAgent, type AgentResult } from '../agents/run.js';
-import { deliver, notifyGabriel } from '../delivery.js';
+import { deliver, notifyGabriel, notifyOwnersOf } from '../delivery.js';
+import { personaAtendimento, roteiroDo } from '../agents/roteiro.js';
 import { getThread, lastInboundId, setThread } from '../domain/repo.js';
 import type { Agent, Specialist, Thread } from '../domain/types.js';
 import { one, q } from '../lib/db.js';
@@ -163,15 +164,16 @@ async function respond(threadId: string, started: number) {
       if (!ja?.n) {
         apresentar = true;
         const h = numberRule(numberOf(thread.instance)).horario;
-        const nome = personaFor(thread.instance).name;
+        const nome = personaAtendimento(thread.instance).name;
+        const exemplo = roteiroDo(thread.instance) ? `aqui é o ${nome}, assessor do Léo` : `aqui é o ${nome}, eu atendo no turno das ${h.inicio} às ${h.fim}`;
         decision.internalNote = `${decision.internalNote ?? ''}
-PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento normal (bom dia, boa tarde ou boa noite, conforme a hora) e se apresente numa frase curta, ex.: "aqui é o ${nome}, eu atendo no turno das ${h.inicio} às ${h.fim}". Depois responda o que ela pediu. Nas próximas mensagens não se apresente de novo.`.trim();
+PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento normal (bom dia, boa tarde ou boa noite, conforme a hora) e se apresente numa frase curta, ex.: "${exemplo}". Depois responda o que ela pediu. Nas próximas mensagens não se apresente de novo.`.trim();
       }
     }
   }
 
   // pergunta de sempre (cumprimento, catalogo): resposta pronta da equipe, sem gastar o modelo grande
-  if (!apresentar && !expedicaoFechada && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.agent)) {
+  if (!apresentar && !expedicaoFechada && !roteiroDo(thread.instance) && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.agent)) {
     const pronta = await respostaPronta({ instance: thread.instance, contact: pack.contact, block: pack.block, recent: pack.recent }).catch(() => undefined);
     if (pronta) {
       let text = pronta.text;
@@ -292,7 +294,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
     vocab: isPersonalChat(pack.contact.role, thread.facts, result?.ctx.log, agent) ? await ownerVocabulary(thread.instance).catch(() => undefined) : undefined,
     clientWords: new Set([...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].flatMap((t) => wordsOf(t ?? ''))),
     clientTexts: [...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText].filter(Boolean),
-    personaName: thread.channel === 'WHATSAPP' ? personaFor(thread.instance).name : undefined,
+    personaName: thread.channel === 'WHATSAPP' ? personaAtendimento(thread.instance).name : undefined,
     // conversa andando (mensagem nossa, da IA ou da equipe, nas ultimas 3 h): sem "Boa noite, tudo bem?" de novo
     alreadyGreeted: !apresentar && pack.recent.some((m) => m.direction === 'OUTBOUND' && m.status !== 'DRAFT' && Date.now() - new Date(m.created_at).getTime() < 3 * 3600_000),
     // o que a IA ja pediu nas ultimas 3 h (a mensagem padrao do suporte nao conta: depois dela pode pedir de novo uma vez)
@@ -306,7 +308,8 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
   });
   if (confirmsAgenda(reply, [...pack.recent.filter((m) => m.direction === 'INBOUND').map((m) => m.content), pack.blockText]) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia confirmar horario/presenca: a trava tirou; o dono precisa saber o que a pessoa quer
-    await notifyGabriel(`📅 ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} (número ${thread.instance}) quer marcar horário ou saber se você vai estar: "${pack.blockText.slice(0, 300)}". A IA não confirmou nada, só disse que vai ver. Responda você (ou me diga o que responder).`, thread.instance).catch(() => undefined);
+    const aviso = `📅 ${pack.contact.name ?? pack.contact.phone ?? pack.contact.email} (número ${thread.instance}) quer marcar horário ou saber se você vai estar: "${pack.blockText.slice(0, 300)}". A IA não confirmou nada, só disse que vai ver. Responda você (ou me diga o que responder).`;
+    await (roteiroDo(thread.instance) ? notifyOwnersOf(thread.instance, aviso) : notifyGabriel(aviso, thread.instance)).catch(() => undefined);
   }
   if (ACAO_COM_TERCEIRO.test(reply) && !(result?.ctx.log ?? []).some((l) => l.tool === 'avisar_dono')) {
     // a IA ia dizer que cobrou os Correios / combinou com o tecnico (09/12, cliente do GV30 com Sedex atrasado): quem faz

@@ -1,5 +1,6 @@
 import { handleGabrielReply, isGabrielPhone } from './approvals/approvals.js';
-import { deleteForEveryone } from './channels/whatsapp/evolution.js';
+import { deleteForEveryone, sendText } from './channels/whatsapp/evolution.js';
+import { ensinoDoVoce } from './owner/ensino.js';
 import { normalizePhone } from './lib/phone.js';
 import { ownPhone } from './lib/owners.js';
 import { handleSentinelCommand } from './sentinela/commands.js';
@@ -88,8 +89,16 @@ export async function handleWhatsappFromMe(instance: string, p: { jid: string; t
   const selfChat = own ? normalizePhone(own) === normalizePhone(p.jid) : isGabrielPhone(p.jid);
   if (selfChat) {
     if (old) return; // pedido antigo reenviado: nao responde de novo
-    // com o numero da IA (Maestro) ligado, o "Voce" de cada numero fica quieto: fala-se com o Maestro so pelo numero dele
-    if (centralInstance()) return;
+    // com o numero da IA (Maestro) ligado, o "Voce" de cada numero fica quieto: fala-se com o Maestro so pelo numero dele.
+    // So uma coisa ainda vale ali: o Gabriel e o Leo ensinam o Gustavo (assessor do Leo) escrevendo para si mesmos
+    if (centralInstance()) {
+      if (instanceRole(instance) !== 'GABRIEL') return;
+      if (!p.text && p.media) p = { ...p, text: await mediaToText(instance, p.media) };
+      if (!p.text) return;
+      const regra = await ensinoDoVoce(instance, p.text);
+      if (regra) await sendText(instance, normalizePhone(p.jid), `anotado pro Gustavo: ${regra}`).catch(() => undefined);
+      return;
+    }
     if (!p.text && p.media) p = { ...p, text: await mediaToText(instance, p.media) };
     if (!p.text) return;
     if (await handleSentinelCommand(normalizePhone(p.jid), p.text)) return; // ok 42, /status, /custos...

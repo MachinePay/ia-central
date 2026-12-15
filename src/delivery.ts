@@ -6,6 +6,7 @@ import type { Agent, Thread } from './domain/types.js';
 import { approvalInstance, autoSendAgents, centralInstance, env, instanceRole, numberOf, numberRule, sendMode, shadowNotify } from './lib/env.js';
 import { avisoValendo } from './support/aviso-do-dia.js';
 import { ownPhone } from './lib/owners.js';
+import { normalizePhone } from './lib/phone.js';
 import { logger } from './lib/logger.js';
 import { outboundQueue } from './lib/queues.js';
 
@@ -71,6 +72,20 @@ export async function notifyInstanceOwner(instance: string, text: string): Promi
   if (!self) return notifyGabriel(text, inst);
   const central = centralInstance();
   return sendText(central ?? inst, self, text);
+}
+
+/**
+ * Avisa os dois: o Gabriel e a pessoa dona do numero (ex.: Gustavo, no numero do Leo, avisa o Gabriel e o Leo).
+ * Com o Maestro (numero da IA) ligado, sai dele para o celular de cada um; sem ele, vai uma vez so, no "Voce" do numero.
+ */
+export async function notifyOwnersOf(instance: string, text: string): Promise<void> {
+  const inst = numberOf(instance);
+  await notifyGabriel(text, inst).catch((e) => logger.warn({ err: String(e) }, 'aviso ao Gabriel falhou'));
+  if (!centralInstance()) return;
+  const self = await ownPhone(inst).catch(() => undefined);
+  if (self && normalizePhone(self) !== normalizePhone(env.GABRIEL_PERSONAL_PHONE)) {
+    await notifyInstanceOwner(inst, text).catch((e) => logger.warn({ err: String(e) }, 'aviso ao dono do numero falhou'));
+  }
 }
 
 export async function notifyGabriel(text: string, instance?: string): Promise<string | undefined> {

@@ -21,6 +21,7 @@ import { brl, clienteLinha, dia, gk, gkBuscar, gkEnabled, gkClientes, gkCobranca
 import { buscarContaCliente, catalogo, COMO_PEDIR, cotarFrete, girakids, girakidsLogado, produtoLinha } from '../integrations/girakids.js';
 import { addKnowledge } from '../memory/kb.js';
 import { factsBlock, removeFact, saveFact } from './memory.js';
+import { numeroDoAssessor } from '../agents/roteiro.js';
 import { addSchedule, cancelSchedule, describe as describeSchedule, listSchedules, type Repeat } from './schedules.js';
 import { fecharPedido, fecharPedidoPrimeplush, mandarOrcamentoAoCliente, montarOrcamento, numeroVendedor } from '../integrations/vendas.js';
 import { catalogoPrimeplush, orcarPrimeplush, primeplush, primeplushAdmin, produtoLinhaPp, relatorioPrimeplush } from '../integrations/primeplush.js';
@@ -881,6 +882,24 @@ Primeiro chame SEM confirmado: volta o resumo do que vai ser feito. Mostre esse 
       description: 'Apaga um item da memória permanente pelo número (#id), quando o dono disser que está errado ou não vale mais.',
       inputSchema: z.object({ id: z.number().int() }),
       execute: async ({ id }) => ((await removeFact(id)) ? { ok: done(`memória #${id} apagada`) } : { erro: 'Não achei esse item na memória.' }),
+    }),
+
+    // ------------------------------------------------------------ Gustavo (assessor do Leo): aprende so com os donos
+    ensinar_gustavo: tool({
+      description: 'Ensina o Gustavo, o assessor que atende o WhatsApp do Léo à noite (19h às 6h). Use quando o Gabriel ou o Léo disserem como o Gustavo (ou "a IA do Léo", "o assessor") deve responder os clientes: o que responder, telefone ou link para passar, o que nunca falar ("Gustavo, quando perguntarem X responde Y", "ensina o Gustavo que...", "o número do Comercial 1 é..."). Escreva a regra curta, completa e em terceira pessoa ("Quando perguntarem do prazo da GV-30, dizer que...").',
+      inputSchema: z.object({ regra: z.string().min(5).max(500) }),
+      execute: async ({ regra }) => {
+        const f = await saveFact(numeroDoAssessor(), regra, `maestro:${here}`);
+        return { ok: done(`o Gustavo aprendeu (#${f.id}): ${f.fact}`) };
+      },
+    }),
+    gustavo_regras: tool({
+      description: 'Lista tudo o que o Gustavo (assessor do Léo) aprendeu, com o número (#id) de cada regra. Para apagar ou corrigir uma, use memoria_apagar com o #id (e ensinar_gustavo com a regra certa).',
+      inputSchema: z.object({}),
+      execute: async () => {
+        const rows = await q<{ id: number; fact: string }>(`SELECT id, fact FROM app.owner_memory WHERE instance = $1 ORDER BY updated_at DESC LIMIT 80`, [numeroDoAssessor()]);
+        return rows.length ? { regras: rows.map((r) => `#${r.id} ${r.fact}`) } : { regras: 'nenhuma ainda' };
+      },
     }),
 
     // ------------------------------------------------------------ contatos

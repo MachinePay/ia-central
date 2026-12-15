@@ -8,6 +8,7 @@ import { logger } from '../lib/logger.js';
 import { fence } from '../lib/util.js';
 import { maskSensitive } from '../guardrails/mask.js';
 import { soJeitoDeFalar } from './kb.js';
+import { numerosComRoteiro } from '../agents/roteiro.js';
 
 /**
  * Ajusta o que o aprendiz devolveu: jeito de falar vai para "estilo" (nao para faq/procedimento, que o agente copia
@@ -57,9 +58,10 @@ export async function learnFromTeam(maxThreads = 15): Promise<number> {
     // conversas pessoais (familia, amigos) nao viram conhecimento de empresa
     `SELECT DISTINCT m.thread_id FROM messages m JOIN threads t ON t.id = m.thread_id JOIN contacts c ON c.id = t.contact_id
       WHERE m.direction = 'OUTBOUND' AND m.sender = 'HUMAN' AND NOT coalesce((m.metadata->>'auto')::boolean, false) AND m.learned_at IS NULL AND m.created_at > now() - interval '30 days'
-        AND c.role <> 'PESSOAL'
+        AND c.role <> 'PESSOAL' AND t.instance <> ALL($2::text[])
       LIMIT $1`,
-    [maxThreads],
+    // numero com roteiro (Gustavo, no do Leo): so aprende o que os donos ensinam, nunca sozinho pelas conversas
+    [maxThreads, numerosComRoteiro()],
   );
   if (!threads.length) return 0;
   const companies = await q<{ slug: string; name: string; topics: string }>(`SELECT slug, name, topics FROM companies WHERE active`);

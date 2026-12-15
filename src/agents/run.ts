@@ -6,9 +6,10 @@ import { withFallback } from '../lib/llm.js';
 import { nowLabel } from '../lib/util.js';
 import { companiesText, contactProfile, isPersonalChat, toModelMessages, type ContextPack } from '../memory/context.js';
 import { knowledgeFor, ownMessagesTo, styleFor } from '../memory/style.js';
-import { toolsFor, type ToolCtx } from '../tools/index.js';
+import { assessorTools, toolsFor, type ToolCtx } from '../tools/index.js';
 import { ownerRulesFor } from '../owner/memory.js';
 import { fill, loadPrompt } from './prompts.js';
+import { personaAtendimento, roteiroDo } from './roteiro.js';
 
 const PROMPT_FILE: Record<Specialist, string> = { JOAO: 'joao', CLARA: 'clara', GABRIEL: 'gabriel' };
 const AGENT_TIMEOUT_MS = 60_000;
@@ -38,6 +39,10 @@ const WHATSAPP_RULES = `- Escreva como no WhatsApp: de 1 a 4 mensagens curtas, s
 const EMAIL_RULES = `- E-mail curto e direto, parágrafos de 1 a 3 frases, cumprimento simples no começo e seu nome no final (só o nome).
 - Sem textão, sem "venho por meio desta", sem listas longas.`;
 
+const HORARIO_24H = 'Você responde a qualquer hora, 24 horas por dia, todos os dias. Nunca diga que está fora do horário, que acabou o expediente, que "amanhã eu vejo" ou que só responde em horário comercial. Se aparecer um horário de atendimento no que você sabe, ele vale para a loja ou para a equipe física, não para você responder.';
+const ROTEIRO_HORARIO = 'O atendimento humano é de segunda a sexta, das 6h às 19h (horário de Brasília); você atende fora dele. Se perguntarem, diga esse horário. Não prometa que alguém responde antes disso.';
+const ROTEIRO_STYLE = `Educado, simpático e direto, como um assessor respondendo no celular: frases curtas, português correto, sem gíria nem abreviação, sem apelidos.`;
+
 /** Regras tiradas da revisao diaria (erros medios e graves dos ultimos 14 dias neste numero), com cache de 10 min. */
 const regrasCache = new Map<string, { at: number; text: string }>();
 async function auditRules(instance: string): Promise<string> {
@@ -54,11 +59,14 @@ async function auditRules(instance: string): Promise<string> {
 
 export async function systemPrompt(agent: Specialist, pack: ContextPack, internalNote: string): Promise<{ text: string; evidence: string[] }> {
   const company = pack.companies.find((c) => c.slug === pack.thread.company_slug);
-  const persona = personaFor(pack.thread.instance);
-  const [style, knowledge] = await Promise.all([
+  // numero com roteiro (Gustavo, no numero do Leo): sem base de conhecimento nem jeito aprendido; so roteiro + o que os donos ensinaram
+  const roteiro = roteiroDo(pack.thread.instance);
+  const persona = roteiro ? personaAtendimento(pack.thread.instance) : personaFor(pack.thread.instance);
+  const [style, knowledge] = roteiro ? [ROTEIRO_STYLE, { text: '', evidence: [] as string[] }] : await Promise.all([
     styleFor(numberOf(pack.thread.instance), pack.thread.company_slug).catch(() => ''),
-    knowledgeFor(pack.blockText, pack.thread.company_slug, numberOf(pack.thread.instance)).catch(() => ({ text: '', evidence: [] })),
+    knowledgeFor(pack.blockText, pack.thread.company_slug, numberOf(pack.thread.instance)).catch(() => ({ text: '', evidence: [] as string[] })),
   ]);
+  const ownerRules = await ownerRulesFor(numberOf(pack.thread.instance));
   const vars = {
     PERSONA_NAME: persona.name,
     PERSONA_ABOUT: persona.about || 'atendimento',
@@ -66,24 +74,31 @@ export async function systemPrompt(agent: Specialist, pack: ContextPack, interna
     TODAY: nowLabel(env.TIMEZONE),
     STYLE: style || '(ainda sem exemplos deste número: escreva de forma simpática, curta e natural, como alguém no celular)',
     CHANNEL_RULES: pack.thread.channel === 'GMAIL' ? EMAIL_RULES : WHATSAPP_RULES,
-    KNOWLEDGE: knowledge.text || '(nada específico sobre este assunto ainda)',
+    KNOWLEDGE: roteiro ? '(neste número não há base: use só o roteiro e o que te ensinaram)' : knowledge.text || '(nada específico sobre este assunto ainda)',
     COMPANIES: companiesText(pack.companies),
     COMPANY: company ? company.name : 'ainda não identificada (descubra com naturalidade se precisar)',
     CONTACT_PROFILE: contactProfile(pack.contact),
-    CONTACT_TREATMENT: pack.contact.treatment || '(ainda não aprendido: é a primeira vez ou vocês conversaram pouco)',
+    // o jeito aprendido e o do Leo com a pessoa (apelidos, intimidade): o assessor nao herda
+    CONTACT_TREATMENT: roteiro ? '(trate com educação e simpatia, sem apelidos nem intimidade)' : pack.contact.treatment || '(ainda não aprendido: é a primeira vez ou vocês conversaram pouco)',
     FACTS_JSON: JSON.stringify(pack.thread.facts ?? {}),
     SUMMARY: pack.thread.summary ? `(resumo feito ${ago(pack.thread.summary_at)}; o que está aqui é passado, não é novidade de hoje)
 ${pack.thread.summary}` : '(conversa nova)',
     OTHER_CHANNEL: pack.otherChannel ?? '(nenhum)',
     INTERNAL_NOTE: internalNote || '(nenhuma)',
     AUDIT_RULES: await auditRules(numberOf(pack.thread.instance)),
-    OWNER_RULES: await ownerRulesFor(numberOf(pack.thread.instance)),
+    OWNER_RULES: ownerRules,
+    RULES_TITLE: roteiro ? 'O QUE O LÉO E O GABRIEL TE ENSINARAM' : `O QUE ${persona.name} TE ENSINOU`,
+    HORARIO: roteiro ? ROTEIRO_HORARIO : HORARIO_24H,
   };
   // ordem pensada para o cache da OpenAI: o que e fixo (regras, jeito, instrucao do agente) vem primeiro e sai
   // muito mais barato nas proximas mensagens; o que muda a cada mensagem (hora, conhecimento, contato) vai no fim
   const common = fill(loadPrompt('comum'), vars);
   const contexto = fill(loadPrompt('contexto'), vars);
   // contato pessoal (amigo, familia, namorada): conversa, nao atendimento; ancora nas mensagens reais para essa pessoa
+  if (roteiro) {
+    // o roteiro e o que foi ensinado tambem sao fonte para o verificador de saida (telefones, horarios, site)
+    return { text: `${common}\n${loadPrompt(roteiro.prompt)}\n\n${contexto}`, evidence: [loadPrompt(roteiro.prompt), ownerRules] };
+  }
   if (isPersonalChat(pack.contact.role, pack.thread.facts, undefined, agent)) {
     const own = await ownMessagesTo(pack.thread.id).catch(() => [] as string[]);
     const personal = fill(loadPrompt('pessoal'), {
@@ -109,7 +124,7 @@ export async function runAgent(agent: Specialist, pack: ContextPack, o: { intern
       model,
       system: system.text,
       messages,
-      tools: toolsFor(agent, ctx),
+      tools: roteiroDo(pack.thread.instance) ? assessorTools(ctx) : toolsFor(agent, ctx),
       stopWhen: [stepCountIs(MAX_STEPS), () => !!ctx.handoff],
       // ultima etapa: sem ferramentas, ela TEM que escrever para o cliente (senao a resposta sai vazia e o cliente fica esperando)
       prepareStep: ({ stepNumber }) => (stepNumber >= MAX_STEPS - 1 && !ctx.handoff ? { toolChoice: 'none' as const } : undefined),

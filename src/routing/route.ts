@@ -1,4 +1,5 @@
 import { generateObject } from 'ai';
+import { roteiroDo } from '../agents/roteiro.js';
 import { isClosingMessage } from '../lib/closing.js';
 import { z } from 'zod';
 import { fill, loadPrompt } from '../agents/prompts.js';
@@ -72,6 +73,8 @@ export async function preRoute(p: ContextPack): Promise<RouteDecision | { action
     if (!diaDoAviso && numberRule(num).reply === 'selected' && !allowed) return { action: 'SILENT', reason: 'contato nao marcado para a IA deste numero' };
     // horario da IA neste numero (configurado na tela IAs): fora dele quem responde e a equipe
     if (!diaDoAviso && !dentroDoHorario(num)) { const h = numberRule(num).horario; return { action: 'SILENT', reason: `fora do horario da IA (${h.inicio} as ${h.fim})` }; }
+    // assessor (Gustavo, no numero do Leo): atende cliente; familia e amigos do Leo ficam so com ele
+    if (roteiroDo(num) && contact.role === 'PESSOAL') return { action: 'SILENT', reason: 'contato pessoal: o assessor nao responde' };
     // numero de pessoa (Gabriel, Leo...): quem responde e sempre a propria pessoa
     if (instanceRole(num) === 'GABRIEL') return { action: 'AGENT', agent: 'GABRIEL', level: 1, reason: 'numero de pessoa', internalNote: '' };
     // numero com agente fixo (ex.: o suporte da AgarraMais e sempre a Clara, nunca o vendedor)
