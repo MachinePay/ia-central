@@ -15,12 +15,12 @@ import { searchKnowledge } from '../memory/kb.js';
 import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, pedidosEmAndamento, pedidoAndamentoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { pareceComprovante } from '../integrations/pagou.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
-import { conferirMaquina, diagnosticoMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
+import { conferirMaquina, diagnosticoMaquina, liberarJogada, maisParecidos, maquinaPorId, maquinasDoLocal, notaNome, pagamentosDaMaquina } from '../integrations/suporte.js';
 import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, finaisDoCartao, lerComprovante, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
 import { casarVendaTrocadora, liberarFichasTrocadora, lojasDaTrocadora, reiniciarTrocadora, ultimasVendasTrocadora, type UltimasVendas } from '../integrations/trocadora.js';
 import { redis } from '../lib/redis.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
-import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
+import { brl, clienteLinha, dia, gkClientes, gkHistorico, gkPorTelefone, type GkCliente, type GkProduto } from '../integrations/gk.js';
 
 /**
  * Contexto da execucao. Identidade (contato, thread) vem SEMPRE daqui, nunca de argumento do modelo:
@@ -910,6 +910,35 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
     ...comuns,
     check_customer_status: clara.check_customer_status,
     get_full_thread_context: gabrielTools(ctx).get_full_thread_context,
+    minha_mensalidade: tool({
+      description: 'Mensalidade da MachinePay/CompactPay do cliente desta conversa, no Grupo GK: valor (R$ 40 por máquina), vencimento, se está em dia ou atrasado e o PIX em aberto. Acha pelo telefone desta conversa; se não achar, pelo nome da CONTA que o cliente disser (busca aproximada). Pela conta: chame primeiro com confirmado=false, confirme com o cliente o nome da conta encontrado e só depois chame com confirmado=true.',
+      inputSchema: z.object({
+        conta: z.string().max(80).optional().describe('nome da conta (empresa) que o cliente disse'),
+        confirmado: z.boolean().optional().describe('true só depois que o cliente confirmou que a conta encontrada é a dele'),
+      }),
+      execute: wrap(ctx, 'minha_mensalidade', async ({ conta, confirmado }) => {
+        const REGRA = 'A mensalidade é R$ 40 por máquina. Informe só a situação deste cliente. Não prometa baixa, desconto nem prazo; se ele disser que já pagou, agradeça e diga que vai ser conferido.';
+        const detalhar = async (cs: GkCliente[]) => {
+          const out = [];
+          for (const c of cs.slice(0, 2)) {
+            const h = await gkHistorico(c.produto as GkProduto, c.id).catch(() => undefined);
+            const abertas = (h?.cobrancas ?? []).filter((x) => x.situacao === 'PENDENTE' || x.situacao === 'ATRASADO').slice(0, 3)
+              .map((x) => ({ competencia: x.competencia, valor: brl(x.valorMes ?? x.valor), vencimento: dia(x.vencimento), situacao: x.situacao, pix_copia_e_cola: x.pixCopiaCola ?? undefined }));
+            out.push({ conta: c.nome, maquinas: c.totalMaquinas ?? undefined, mensalidade: c.totalMaquinas ? `${c.totalMaquinas} × R$ 40 = ${brl(c.totalMaquinas * 40)}` : 'R$ 40 por máquina', resumo: clienteLinha(c), em_aberto: abertas });
+          }
+          return { encontrado: true, clientes: out, regra: REGRA };
+        };
+        const peloTel = ctx.contact.phone ? await gkPorTelefone(ctx.contact.phone).catch(() => [] as GkCliente[]) : [];
+        if (peloTel.length) return detalhar(peloTel);
+        if (!conta?.trim()) return { encontrado: false, regra: REGRA, orientacao: 'Não achei pelo telefone. Pergunte o nome da conta dele na MachinePay (como aparece no app). Enquanto isso, pode dizer que a mensalidade é R$ 40 por máquina.' };
+        const todos = (await Promise.all((['machinepay', 'compactpay'] as GkProduto[]).map((p) => gkClientes(p).catch(() => [] as GkCliente[])))).flat();
+        const achados = maisParecidos(todos, (c) => notaNome(conta, c.nome));
+        if (!achados.length) return { encontrado: false, regra: REGRA, orientacao: `Não achei a conta "${conta}" no sistema. Pergunte uma vez como está escrito; se continuar sem achar, passe o suporte técnico (Gabriel e Mateus, do roteiro).` };
+        if (achados.length > 3) return { encontrado: false, regra: REGRA, orientacao: 'Esse nome bate com várias contas: peça o nome completo da conta ou o CNPJ. Não diga nomes de outras contas.' };
+        if (!confirmado) return { encontrado: true, precisa_confirmar: true, conta_encontrada: achados.map((c) => c.nome).join(' ou '), orientacao: 'Pergunte ao cliente se a conta dele é essa (diga o nome). Não passe valores antes de ele confirmar; depois chame de novo com confirmado=true e a mesma conta.' };
+        return detalhar(achados);
+      }),
+    }),
     diagnostico_maquina: tool({
       description: 'Pagamento que não chega, máquina sem receber pix ou offline (cliente MachinePay): acha a máquina pela CONTA do cliente e pelo PONTO (nome do caixa; o cliente chama de ponto) e confere no sistema se está offline ou com internet oscilando, o último pagamento, se o pulso chegou e o último pulso. Manda o resumo para o Gabriel sozinho. Sem a conta, tenta achar pelo telefone desta conversa. Não precisa do número nem do nome da máquina.',
       inputSchema: z.object({

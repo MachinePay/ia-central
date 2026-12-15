@@ -40,3 +40,11 @@ it('busca com arredondamento: conta e ponto parecidos', async () => {
   expect(acharPonto(ms, 'take bal gru').map((m) => m.nome)).toContain('Take Ball GRU T1');
   expect(acharPonto(ms, 'padaria')).toEqual([]);
 });
+
+it('mensalidade do Gustavo aceita a conta do cliente (com confirmacao)', async () => {
+  const { assessorTools } = await import('../src/tools/index.js');
+  const t: any = assessorTools({ thread: { id: 't', instance: 'nucleo', company_slug: 'x' }, contact: { id: 'c' }, agent: 'CLARA' } as any);
+  const shape = t.minha_mensalidade.inputSchema.shape;
+  expect(Object.keys(shape)).toEqual(expect.arrayContaining(['conta', 'confirmado']));
+  expect(t.minha_mensalidade.description).toContain('R$ 40 por máquina');
+});
