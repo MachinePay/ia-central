@@ -965,6 +965,18 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
           const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
           await notifyGabriel(`🔎 Gustavo (número do Léo) · ${quem}${ctx.contact.phone && ctx.contact.name ? ` (${ctx.contact.phone})` : ''} diz que o pagamento não chega:\n${d.resumo}`, ctx.thread.instance).catch(() => undefined);
         }
+        // varias maquinas e o pagamento dele ainda nao apareceu: nao concluir nada (teste real de 15/12: dizia
+        // "apareceu", depois "nao apareceu", depois "foi aprovado", olhando maquinas diferentes)
+        const maqs = d.maquinas ?? [];
+        const achouPagamento = maqs.some((m) => m.achou_pagamento_citado);
+        if (!achouPagamento && maqs.length > 1) {
+          return {
+            achou: true, varias_maquinas: maqs.length, resumo_enviado_ao_gabriel: true,
+            orientacao: (horario || valor)
+              ? 'O pagamento que ele citou não apareceu em nenhuma máquina desse lugar. Não afirme nada sobre online/offline nem sobre outros pagamentos. Diga que não localizou esse pagamento no sistema, peça o print do comprovante e passe o suporte técnico (Gabriel e Mateus, do roteiro).'
+              : 'Esse lugar tem mais de uma máquina e ainda não sei qual. Não afirme nada sobre pagamento nem sobre internet ainda. Pergunte só o que falta (mais ou menos que horas foi e o valor), uma vez.',
+          };
+        }
         return {
           ...d, resumo_enviado_ao_gabriel: true,
           orientacao: 'Explique ao cliente em palavras simples o que viu (offline, internet oscilando, último pagamento e se o pulso chegou), sem jargão e sem listar nomes de máquina. Se o ponto tem mais de uma máquina, fale só da que tem problema. Offline ou oscilando: peça para conferir a internet do ponto (roteador, chip ou wifi) e religar a máquina. Se continuar, ou se ele pedir ligação, passe o contato do Gabriel e do Mateus que está no roteiro. Não diga que vai confirmar com o Leonardo: isso é suporte da MachinePay.',
