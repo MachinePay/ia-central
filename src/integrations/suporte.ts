@@ -267,7 +267,8 @@ export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; lo
   const ultimoPulso = reais.find((p) => p.situacao === 'liberada' || p.situacao === 'ficha_registrada');
   const ultimo = reais[0];
   const alvo = horarioDito(o.horario);
-  const doCliente = reais.find((p) => (alvo === undefined || Math.abs(p.ts - alvo) < 2 * 3600_000) && (!o.valor || Math.abs(p.valor - o.valor) < 0.01) && formaBate(o.forma, p.forma));
+  // ate 1 h de diferenca do horario que o cliente disse (com 2 h, "umas 2 da tarde" achava o pagamento das 12h59)
+  const doCliente = reais.find((p) => (alvo === undefined || Math.abs(p.ts - alvo) <= 3600_000) && (!o.valor || Math.abs(p.valor - o.valor) < 0.01) && formaBate(o.forma, p.forma));
   const linha = (p?: Pagamento) => (p ? `${p.quando} · R$ ${p.valor.toFixed(2).replace('.', ',')} · ${p.forma} · ${SIGNIFICA[p.situacao] ?? p.situacao}` : 'nenhum hoje nem ontem');
   const internet = !online ? `OFFLINE${desde ? ` desde ${horaBr(new Date(desde))}` : ''}`
     : expirados.length ? `online agora, mas OSCILANDO (${expirados.length} pagamento(s) expirado(s) por falta de internet, o último às ${expirados[0].quando})` : 'online';
