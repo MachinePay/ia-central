@@ -11,6 +11,7 @@ import { learnFromTeam } from '../memory/learn.js';
 import { aprenderRespostasProntas } from '../memory/quick-replies.js';
 import { acompanharOrcamentos, acompanharPedidos } from './followups.js';
 import { vigiarMaquinas, vigiarTrocadoras } from './machine-watch.js';
+import { enviarResumoDaNoite } from '../owner/gustavo-noite.js';
 import { auditarConversas } from '../owner/audit.js';
 import { buildPersonaProfile, refreshContactTreatments } from '../memory/persona.js';
 import { instanceRoles } from '../lib/env.js';
@@ -43,6 +44,7 @@ export async function scheduleMaintenance() {
   await every('treatments', '20 * * * *');             // jeito com cada contato, de hora em hora
   await every('daily-brief', '0 8 * * *');             // resumo da manha de cada IA, no "Você" de cada numero
   await every('night-brief', '30 21 * * *');           // resumo da noite (com a agenda de amanha)
+  await every('gustavo-noite', '0 6 * * *');          // resumo da noite do Gustavo (assessor do Leo) para o Leo, pelo Maestro
   await every('agenda-reminders', '* * * * *');        // lembretes da agenda (1 dia e 1 h antes, ou o que pediram)
   await every('maestro-schedules', '* * * * *');       // pedidos agendados ao Maestro ("toda segunda as 8h...")
   await every('maestro-review', '30 8 * * 1');         // revisao da semana do Maestro, segunda 8h30
@@ -70,6 +72,7 @@ export async function maintenanceWorker(job: Job) {
     case 'ai-audit': { await auditarConversas(); return; }
     case 'daily-brief': { await sendDailyBrief('manha'); return; }
     case 'night-brief': { await sendDailyBrief('noite'); return; }
+    case 'gustavo-noite': { await enviarResumoDaNoite(); return; }
     case 'agenda-reminders': { await sendDueReminders(); return; }
     case 'maestro-schedules': { await runDueSchedules(); return; }
     case 'maestro-review': { await weeklyMaestroReview(); return; }

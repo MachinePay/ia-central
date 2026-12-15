@@ -21,6 +21,7 @@ import { casarVendaTrocadora, liberarFichasTrocadora, lojasDaTrocadora, reinicia
 import { redis } from '../lib/redis.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
+import { listarMaquinasDoCliente, PLATAFORMAS, type Maquina } from '../integrations/maquinas.js';
 
 /**
  * Contexto da execucao. Identidade (contato, thread) vem SEMPRE daqui, nunca de argumento do modelo:
@@ -898,6 +899,29 @@ function gabrielTools(ctx: ToolCtx): ToolSet {
   };
 }
 
+/** Maquinas do cliente MachinePay/CompactPay pelo telefone da conversa (cadastro no Grupo GK): nunca de outro cliente. */
+export async function maquinasDoClientePorTelefone(phone: string | null | undefined, filtro?: string) {
+  if (!phone) return { encontrado: false, orientacao: 'Sem telefone nesta conversa. Peça o número da máquina (aparece no adesivo do caixa) e use maquina_conferir.' };
+  const clientes = await gkPorTelefone(phone).catch(() => [] as Awaited<ReturnType<typeof gkPorTelefone>>);
+  if (!clientes.length) return { encontrado: false, orientacao: 'Não achei cadastro da MachinePay ou CompactPay com este telefone. Peça o número da máquina (aparece no adesivo do caixa) e use maquina_conferir; se não der, passe o suporte técnico.' };
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const plat = (p: string | undefined) => (p === 'compactpay' ? ['compactpay'] : ['machinepay', 'machinecoin']);
+  const out: string[] = [];
+  for (const c of clientes) {
+    const lista = (await listarMaquinasDoCliente(new RegExp(esc(c.nome.trim()), 'i')).catch(() => [] as Maquina[]))
+      .filter((m) => plat(c.produto).includes(m.plataforma))
+      .filter((m) => !filtro || m.id.includes(filtro.trim()) || m.nome.toLowerCase().includes(filtro.trim().toLowerCase()));
+    for (const m of lista.slice(0, 20)) {
+      out.push(`${PLATAFORMAS[m.plataforma]} · ${m.nome} [${m.id}] · ${m.online ? 'online' : 'OFFLINE'}${m.ultimaVenda ? ` · última venda ${m.ultimaVenda}` : ''}${m.vendasHoje != null ? ` · hoje ${brl(m.vendasHoje)}` : ''}`);
+    }
+  }
+  if (!out.length) return { encontrado: true, maquinas: [], orientacao: 'O cadastro existe, mas não achei as máquinas dele no sistema agora. Peça o número da máquina e use maquina_conferir; se não der, passe o suporte técnico.' };
+  return {
+    encontrado: true, maquinas: out,
+    orientacao: 'Diga ao cliente só o que o sistema mostra (online ou offline, última venda). Não invente procedimento técnico: só passe passo a passo se estiver no que te ensinaram. Se não resolver na conversa, passe o suporte técnico da MachinePay.',
+  };
+}
+
 /**
  * Assessor (Gustavo, no numero do Leo): suporte MachinePay ate onde der, catalogo da Girakids e aviso aos donos.
  * Sem base de conhecimento, sem lacuna que vira base, sem agendar e sem passar para outro agente.
@@ -912,6 +936,11 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
     maquina_liberar_jogada: clara.maquina_liberar_jogada,
     check_customer_status: clara.check_customer_status,
     get_full_thread_context: gabrielTools(ctx).get_full_thread_context,
+    minhas_maquinas: tool({
+      description: 'Máquinas do cliente MachinePay ou CompactPay desta conversa (achado pelo telefone do WhatsApp): cada máquina com online/offline, última venda e vendas de hoje. Use quando o cliente falar de máquina dele (offline, não recebe pix, não vende, travou) antes de pedir o número da máquina. Só mostra as máquinas DESTE cliente.',
+      inputSchema: z.object({ maquina: z.string().max(60).optional().describe('nome ou número da máquina que o cliente citou, para filtrar') }),
+      execute: wrap(ctx, 'minhas_maquinas', async ({ maquina }) => maquinasDoClientePorTelefone(ctx.contact.phone, maquina)),
+    }),
     avisar_dono: tool({
       description: 'Avisa o Léo e o Gabriel (pelo Maestro) quando você não consegue resolver, não sabe a resposta, ou o assunto precisa do Léo: agendar horário, reunião, visita ou ligação com ele, disponibilidade dele, condição especial, qualquer confirmação dele. Depois diga ao cliente só que vai confirmar com o Leonardo e retorna.',
       inputSchema: z.object({
