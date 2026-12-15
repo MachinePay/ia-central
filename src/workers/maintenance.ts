@@ -10,7 +10,7 @@ import { backfillEmbeddings } from '../memory/kb.js';
 import { learnFromTeam } from '../memory/learn.js';
 import { aprenderRespostasProntas } from '../memory/quick-replies.js';
 import { acompanharOrcamentos, acompanharPedidos } from './followups.js';
-import { vigiarMaquinas } from './machine-watch.js';
+import { vigiarMaquinas, vigiarTrocadoras } from './machine-watch.js';
 import { auditarConversas } from '../owner/audit.js';
 import { buildPersonaProfile, refreshContactTreatments } from '../memory/persona.js';
 import { instanceRoles } from '../lib/env.js';
@@ -37,6 +37,7 @@ export async function scheduleMaintenance() {
   await every('quick-replies', '45 */6 * * *');        // respostas prontas: aprende de novo as versoes da equipe
   await every('followups', '*/5 * * * *');             // pedido pago -> avisa o cliente; lembrete de pagamento; orcamento parado
   await every('machine-watch', '2-59/5 * * * *');      // maquinas da AgarraMais offline -> avisa (e a Clara ja sabe)
+  await every('trocadora-watch', '4-59/5 * * * *');    // trocadora de fichas fora de "Pronta" ha 5 min -> avisa pelo Maestro
   await every('ai-audit', '0 9 * * *');                // revisao diaria das conversas da IA, no "Voce" do Gabriel e do Leo
   await every('personas', '0 4 * * *');                // jeito geral de cada numero, toda madrugada
   await every('treatments', '20 * * * *');             // jeito com cada contato, de hora em hora
@@ -65,6 +66,7 @@ export async function maintenanceWorker(job: Job) {
     case 'quick-replies': { await aprenderRespostasProntas(); return; }
     case 'followups': { await acompanharPedidos(); await acompanharOrcamentos(); return; }
     case 'machine-watch': { await vigiarMaquinas(); return; }
+    case 'trocadora-watch': { await vigiarTrocadoras(); return; }
     case 'ai-audit': { await auditarConversas(); return; }
     case 'daily-brief': { await sendDailyBrief('manha'); return; }
     case 'night-brief': { await sendDailyBrief('noite'); return; }
