@@ -197,7 +197,7 @@ export function notaNome(dito: string, nome: string): number {
   if (dj === nj) return 1;
   if (dj.length >= 4 && nj.includes(dj)) return 0.95;
   const inteiro = parecido(dj, nj);
-  const palavras = nrmTxt(dito).split(' ').filter((w) => w.length >= 2 && !/^(do|da|de|dos|das|o|a|em|no|na|ponto|caixa|maquina|maquininha|conta|loja|shopping|shop|pegar|bichinho|bichinhos|pelucia|pelucias|urso|ursinho|brinquedo|brinquedos|premio|jogo|jogar|garra|perto|la|ali|frente|lado|praca|alimentacao|entrada|grande|pequena)$/.test(w));
+  const palavras = nrmTxt(dito).split(' ').filter((w) => w.length >= 2 && !/^(do|da|de|dos|das|o|a|em|no|na|ponto|caixa|maquina|maquininha|conta|loja|shopping|shop|pegar|bichinho|bichinhos|pelucia|pelucias|urso|ursinho|brinquedo|brinquedos|premio|jogo|jogar|garra|perto|la|ali|frente|lado|praca|alimentacao|entrada|pequena)$/.test(w));
   const doNome = nrmTxt(nome).split(' ');
   const porPalavra = palavras.length ? palavras.reduce((s, w) => s + Math.max(...doNome.map((n) => parecido(w, n)), nj.includes(w) && w.length >= 3 ? 0.9 : 0), 0) / palavras.length : 0;
   return Math.max(inteiro, porPalavra);
@@ -244,6 +244,7 @@ export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; lo
     let onde = [o.local, o.ponto].filter(Boolean).join(' ').trim();
     // "maquina de pegar bichinho", "pelucia", "garra" = grua
     if (/bichinho|pelucia|garra|pegar|urso|grua/i.test(norm(onde)) && !/\bgrua\b/i.test(norm(onde))) onde += ' grua';
+    onde = onde.replace(/\bgrande\b/gi, 'gigante'); // "grua grande" = "Grua Gigante"
     if (onde.length < 3) return { erro: 'Falta onde fica a máquina (shopping, cidade, local) e qual máquina é.' };
     const chaves = chavesDoLocal(onde);
     const todas = (await Promise.all((['machinepay', 'machinecoin', 'compactpay'] as Plataforma[]).map((p) => listarMaquinas(p).catch(() => [] as Maquina[])))).flat()

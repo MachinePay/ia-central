@@ -72,3 +72,9 @@ it('quem joga: "maquina de pegar bichinho no tatuape" acha as gruas do tatuape',
   expect(maisParecidos(ms, (n) => notaNome(onde, n))).toEqual(['Shop. Tatuapé - Grua Stitch', 'Boulevard Tatuape Grua Vingadores']);
   expect(maisParecidos(ms, (n) => notaNome('tatuape grua stitch', n))).toEqual(['Shop. Tatuapé - Grua Stitch']);
 });
+
+it('"grua grande" acha a Grua Gigante', async () => {
+  const { notaNome, maisParecidos } = await import('../src/integrations/suporte.js');
+  const ms = ['Grua Gigante GRU - Mezanino', 'Grua 01 Pokemon GRU - Mezanino', 'Take Ball GRU T1'];
+  expect(maisParecidos(ms, (n) => notaNome('gru aeroporto grua gigante', n))).toEqual(['Grua Gigante GRU - Mezanino']);
+});
