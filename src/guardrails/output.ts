@@ -67,8 +67,22 @@ export function telefonesSemFonte(text: string, fonte: string): string[] {
 const SELF_AS_BOT =/\b(assistente (do|da|de|virtual)|sou (o|a|um|uma) (assistente|bot|rob[oô]|ia)|atendimento autom[aá]tico|agente virtual)\b/i;
 export const ASKS_BOT = /\b(rob[oô]|bot|\bia\b|intelig[eê]ncia artificial|chat ?gpt|autom[aá]tic|é (uma )?pessoa|é gente|é humano)\b/i;
 /** Cumprimento ou mensagem curta sem pedido ("oi", "blz", "iai dboa?"). */
-export const isSmallTalk = (t: string) =>
-  t.trim().length <= 40 && /^(oi+|ol[aá]|opa|e a[ií]|iai|eai|fala|bom dia|boa tarde|boa noite|tudo (bem|certo|bom)|blz|beleza|dboa|de boa|tranquilo|salve|ok|obrigad|valeu|vlw|tmj|👍|🙏)/i.test(t.trim());
+const SAUDACAO = /^(oi+|ol[aá]|opa|e a[ií]|iai|eai|fala|bom dia|boa tarde|boa noite|tudo (bem|certo|bom)|blz|beleza|dboa|de boa|tranquilo|salve|ok|obrigad[oa]?|valeu|vlw|tmj|👍|🙏)/i;
+/**
+ * So cumprimento ou agradecimento, sem pedido junto. "e ai vou receber meu dinheiro de volta?" NAO e: comeca com
+ * "e ai" mas pergunta outra coisa (teste real de 15/12: virou "Oi, tudo bem?").
+ */
+export function isSmallTalk(t: string): boolean {
+  let resto = t.trim();
+  if (resto.length > 40 || !SAUDACAO.test(resto)) return false;
+  for (let i = 0; i < 4 && resto; i++) {
+    const m = resto.match(SAUDACAO);
+    if (!m) break;
+    resto = resto.slice(m[0].length).replace(/^[\s,.!?;:~)(-]+|\b(a|o|pessoal|gente|amigo|amiga|chefe|tudo|td|bem|sim|e voce|e vc|ne)\b/gi, ' ').trim();
+  }
+  resto = resto.replace(/[\s,.!?;:~)(-]+/g, ' ').trim();
+  return resto.split(' ').filter(Boolean).length <= 1;
+}
 
 const norm = (s: string) => s.replace(/\s/g, '').replace(/,/g, '.').toLowerCase();
 

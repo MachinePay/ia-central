@@ -942,17 +942,18 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
     diagnostico_maquina: tool({
       description: 'Pagamento que não chegou ou não liberou, pix que não entra, máquina offline. Serve para QUEM JOGA (passe local: onde fica e qual máquina é, ex. "shopping tatuapé grua pokemon"; mais horário e valor do pix) e para o DONO DO PONTO (passe conta e ponto). Busca aproximada; confere offline/internet oscilando, último pagamento, se o pulso chegou e o último pulso, e manda o resumo ao Gabriel sozinho.',
       inputSchema: z.object({
-        local: z.string().max(120).optional().describe('quem joga: onde fica a máquina (shopping, cidade, lugar) e qual é (grua, take ball, pokémon...)'),
+        local: z.string().max(120).optional().describe('quem joga: onde fica a máquina (shopping, cidade, lugar), qual é (grua, take ball...) e o bichinho/tema (stitch, vingadores, pokémon...)'),
         conta: z.string().max(80).optional().describe('dono do ponto: nome da conta dele na MachinePay'),
         ponto: z.string().max(80).optional().describe('dono do ponto: nome do ponto ou caixa'),
         horario: z.string().max(20).optional().describe('horário do pagamento que não liberou'),
         valor: z.number().optional().describe('valor do pagamento em R$'),
+        forma: z.enum(['pix', 'cartao']).optional().describe('pagou com pix ou cartão'),
       }),
-      execute: wrap(ctx, 'diagnostico_maquina', async ({ local, conta, ponto, horario, valor }) => {
+      execute: wrap(ctx, 'diagnostico_maquina', async ({ local, conta, ponto, horario, valor, forma }) => {
         let nomeConta = conta?.trim();
         if (!nomeConta && !local && ctx.contact.phone) nomeConta = (await gkPorTelefone(ctx.contact.phone).catch(() => []))[0]?.nome;
-        if (!nomeConta && !local) return { achou: false, orientacao: 'Pergunte numa mensagem só: onde fica a máquina (shopping, cidade, lugar), qual máquina é, e o horário e o valor do pix. Se a pessoa for dona do ponto, peça o nome da conta e do ponto. Não peça número da máquina.' };
-        const d = await diagnosticoMaquina({ conta: nomeConta, ponto, local, horario, valor });
+        if (!nomeConta && !local) return { achou: false, orientacao: 'Pergunte numa mensagem só: onde fica a máquina (shopping, cidade, lugar), qual bichinho tinha nela (ex.: Stitch, Vingadores, Pokémon), o valor, se pagou com pix ou cartão e mais ou menos que horas. Se a pessoa for dona do ponto, peça o nome da conta e do ponto. Não peça número da máquina.' };
+        const d = await diagnosticoMaquina({ conta: nomeConta, ponto, local, horario, valor, forma });
         if ('erro' in d || !d.achou) return { ...d, orientacao: 'NÃO mande lista de máquinas nem de pontos para o cliente. Se ainda não perguntou, pergunte UMA vez mais detalhe (quem joga: o lugar e qual máquina, horário e valor; dono do ponto: como a conta ou o ponto aparecem no app). Se já perguntou e de novo não achou, não peça mais: passe o suporte técnico (Gabriel e Mateus, do roteiro).' };
         const chave = `diag-gabriel:${ctx.thread.id}:${ponto ?? ''}`;
         if (await redis.set(chave, '1', 'EX', 1200, 'NX')) {

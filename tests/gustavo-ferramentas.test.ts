@@ -54,3 +54,21 @@ it('diagnostico serve para quem joga (pelo local) e para o dono do ponto', async
   const t: any = assessorTools({ thread: { id: 't', instance: 'nucleo', company_slug: 'x' }, contact: { id: 'c' }, agent: 'CLARA' } as any);
   expect(Object.keys(t.diagnostico_maquina.inputSchema.shape)).toEqual(expect.arrayContaining(['local', 'conta', 'ponto', 'horario', 'valor']));
 });
+
+it('horario dito: "3 e meia" de tarde e 15:30', async () => {
+  const { horarioDito } = await import('../src/integrations/suporte.js');
+  const agora = new Date('2026-12-15T16:00:00-03:00').getTime();
+  const hora = (t?: number) => (t ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', day: '2-digit' }).format(new Date(t)) : t);
+  expect(hora(horarioDito('umas 3 e meia', agora))).toBe('15, 15:30');
+  expect(hora(horarioDito('15:30', agora))).toBe('15, 15:30');
+  expect(hora(horarioDito('10h', agora))).toBe('15, 10:00');
+  expect(hora(horarioDito('9 da noite', agora))).toBe('14, 21:00');
+});
+
+it('quem joga: "maquina de pegar bichinho no tatuape" acha as gruas do tatuape', async () => {
+  const { notaNome, maisParecidos } = await import('../src/integrations/suporte.js');
+  const ms = ['Shop. Tatuapé - Grua Stitch', 'Shop. Tatuapé - Take Ball', 'Grua 01 Pokemon GRU - Mezanino', 'Boulevard Tatuape Grua Vingadores'];
+  const onde = 'shopping tatuape maquina de pegar bichinho grua';
+  expect(maisParecidos(ms, (n) => notaNome(onde, n))).toEqual(['Shop. Tatuapé - Grua Stitch', 'Boulevard Tatuape Grua Vingadores']);
+  expect(maisParecidos(ms, (n) => notaNome('tatuape grua stitch', n))).toEqual(['Shop. Tatuapé - Grua Stitch']);
+});

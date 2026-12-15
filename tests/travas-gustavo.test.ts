@@ -37,3 +37,13 @@ describe('assessor: telefone so da fonte', async () => {
     expect(telefonesSemFonte('o pacote com 500 sai por R$ 205,00, máquina 40112', roteiro)).toEqual([]);
   });
 });
+
+describe('cumprimento x pedido (teste real de 15/12)', async () => {
+  const { isSmallTalk } = await import('../src/guardrails/output.ts');
+  it('cumprimento puro', () => {
+    for (const t of ['oi', 'Ola', 'Bom dia', 'bom dia, tudo bem?', 'e ai', 'valeu', 'obrigado!', 'oi tudo bem', 'boa noite pessoal', 'ok obrigado']) expect(isSmallTalk(t), t).toBe(true);
+  });
+  it('comeca com cumprimento mas pede algo', () => {
+    for (const t of ['e ai vou receber meu dinheiro de volta?', 'oi paguei e nao liberou', 'bom dia, quanto ta a capsula?', 'ok mas e o frete?']) expect(isSmallTalk(t), t).toBe(false);
+  });
+});

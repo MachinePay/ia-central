@@ -139,6 +139,30 @@ export async function liberarJogada(maquinaId: string, valor: number) {
 }
 
 // ------------------------------------------------------------------ diagnostico para o cliente MachinePay (Gustavo)
+/**
+ * Horario que o cliente disse ("15:30", "3h", "3 e meia", "umas 3") no momento mais recente que ja passou:
+ * "3 e meia" de tarde e 15:30, nao 03:30 (teste real de 15/12).
+ */
+export function horarioDito(h?: string, agora = Date.now()): number | undefined {
+  if (!h) return undefined;
+  const t = norm(h);
+  const m = t.match(/(\d{1,2})\s*(?:[:h]\s*(\d{2})?|e\s+meia|horas?)?/);
+  if (!m) return undefined;
+  const hora = Number(m[1]); const min = /e\s+meia/.test(t) ? 30 : Number(m[2] ?? 0);
+  if (hora > 23 || min > 59) return undefined;
+  const candidatos: number[] = [];
+  const tarde = /tarde|noite/.test(t); const manha = /manha|madrugada/.test(t);
+  const horas = hora >= 12 ? [hora] : tarde ? [hora + 12] : manha ? [hora] : [hora, hora + 12];
+  const diaBr = (off: number) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date(agora + off * 86400_000));
+  for (const hh of horas) {
+    for (const dia of [0, -1]) {
+      const d = new Date(`${diaBr(dia)}T${String(hh).padStart(2, '0')}:${String(min).padStart(2, '0')}:00-03:00`).getTime();
+      if (d <= agora + 10 * 60_000) candidatos.push(d);
+    }
+  }
+  return candidatos.length ? Math.max(...candidatos) : undefined;
+}
+const formaBate = (dita: string | undefined, forma: string) => !dita || (/pix/i.test(dita) ? /pix/i.test(forma) : /cart|cr[eé]d|d[eé]b/i.test(dita) ? /cart|cr[eé]d|d[eé]b/i.test(forma) : true);
 const nrmTxt = (t: string) => norm(t).replace(/[^a-z0-9]+/g, ' ').trim();
 const junto = (t: string) => nrmTxt(t).replace(/ /g, '');
 
@@ -173,7 +197,7 @@ export function notaNome(dito: string, nome: string): number {
   if (dj === nj) return 1;
   if (dj.length >= 4 && nj.includes(dj)) return 0.95;
   const inteiro = parecido(dj, nj);
-  const palavras = nrmTxt(dito).split(' ').filter((w) => w.length >= 2 && !/^(do|da|de|dos|das|o|a|ponto|caixa|maquina|conta|loja|shopping)$/.test(w));
+  const palavras = nrmTxt(dito).split(' ').filter((w) => w.length >= 2 && !/^(do|da|de|dos|das|o|a|em|no|na|ponto|caixa|maquina|maquininha|conta|loja|shopping|shop|pegar|bichinho|bichinhos|pelucia|pelucias|urso|ursinho|brinquedo|brinquedos|premio|jogo|jogar|garra|perto|la|ali|frente|lado|praca|alimentacao|entrada|grande|pequena)$/.test(w));
   const doNome = nrmTxt(nome).split(' ');
   const porPalavra = palavras.length ? palavras.reduce((s, w) => s + Math.max(...doNome.map((n) => parecido(w, n)), nj.includes(w) && w.length >= 3 ? 0.9 : 0), 0) / palavras.length : 0;
   return Math.max(inteiro, porPalavra);
@@ -199,7 +223,7 @@ export function acharPonto<T extends { nome: string }>(maquinas: T[], ponto?: st
  * ou offline, internet oscilando (pagamento que expirou com a maquina sem internet), ultimo pagamento e se o pulso
  * chegou, e o ultimo pulso que chegou. O resumo vai para o Gabriel.
  */
-export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; local?: string; horario?: string; valor?: number }) {
+export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; local?: string; horario?: string; valor?: number; forma?: string }) {
   let doPonto: Maquina[];
   let contaTxt: string;
   const conta = o.conta?.trim() ?? '';
@@ -217,7 +241,9 @@ export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; lo
     if (!doPonto.length) return { achou: false, motivo: `Achei a conta ${contaTxt}, mas nenhum ponto parecido com "${o.ponto ?? o.local}".` };
   } else {
     // quem joga: nao sabe conta nem ponto; acha pelo local e pela maquina que descreveu, entre todas
-    const onde = [o.local, o.ponto].filter(Boolean).join(' ').trim();
+    let onde = [o.local, o.ponto].filter(Boolean).join(' ').trim();
+    // "maquina de pegar bichinho", "pelucia", "garra" = grua
+    if (/bichinho|pelucia|garra|pegar|urso|grua/i.test(norm(onde)) && !/\bgrua\b/i.test(norm(onde))) onde += ' grua';
     if (onde.length < 3) return { erro: 'Falta onde fica a máquina (shopping, cidade, local) e qual máquina é.' };
     const chaves = chavesDoLocal(onde);
     const todas = (await Promise.all((['machinepay', 'machinecoin', 'compactpay'] as Plataforma[]).map((p) => listarMaquinas(p).catch(() => [] as Maquina[])))).flat()
@@ -239,13 +265,8 @@ export async function diagnosticoMaquina(o: { conta?: string; ponto?: string; lo
   const expirados = reais.filter((p) => p.situacao === 'expirado');
   const ultimoPulso = reais.find((p) => p.situacao === 'liberada' || p.situacao === 'ficha_registrada');
   const ultimo = reais[0];
-  let alvo: number | undefined;
-  const hm = o.horario?.match(/(\d{1,2})\s*[:h]\s*(\d{2})?/);
-  if (hm) {
-    const d = new Date(`${hojeBr()}T${hm[1].padStart(2, '0')}:${(hm[2] ?? '00')}:00-03:00`);
-    alvo = d.getTime() > Date.now() + 10 * 60_000 ? d.getTime() - 86400_000 : d.getTime();
-  }
-  const doCliente = reais.find((p) => (alvo === undefined || Math.abs(p.ts - alvo) < 2 * 3600_000) && (!o.valor || Math.abs(p.valor - o.valor) < 0.01));
+  const alvo = horarioDito(o.horario);
+  const doCliente = reais.find((p) => (alvo === undefined || Math.abs(p.ts - alvo) < 2 * 3600_000) && (!o.valor || Math.abs(p.valor - o.valor) < 0.01) && formaBate(o.forma, p.forma));
   const linha = (p?: Pagamento) => (p ? `${p.quando} · R$ ${p.valor.toFixed(2).replace('.', ',')} · ${p.forma} · ${SIGNIFICA[p.situacao] ?? p.situacao}` : 'nenhum hoje nem ontem');
   const internet = !online ? `OFFLINE${desde ? ` desde ${horaBr(new Date(desde))}` : ''}`
     : expirados.length ? `online agora, mas OSCILANDO (${expirados.length} pagamento(s) expirado(s) por falta de internet, o último às ${expirados[0].quando})` : 'online';
