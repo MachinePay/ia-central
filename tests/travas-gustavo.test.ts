@@ -22,3 +22,18 @@ describe('travas: status de maquina e recusa nao sao agenda nem promessa', () =>
     expect(prometeAcao('reiniciei a máquina aqui')).toBe(true);
   });
 });
+
+// teste real de 15/12: o Gustavo passou o celular do Leo que estava anotado no Maestro
+describe('assessor: telefone so da fonte', async () => {
+  const { telefonesSemFonte } = await import('../src/guardrails/output.ts');
+  const roteiro = 'suporte técnico (11) 99531-9977 ou (11) 97117-4080; comercial (11) 94205-8445';
+  it('telefone que nao esta no roteiro e barrado', () => {
+    expect(telefonesSemFonte('o número do Leonardo é 11 97117-3117.', roteiro)).toEqual(['11 97117-3117']);
+  });
+  it('telefones do roteiro passam, em qualquer formato', () => {
+    expect(telefonesSemFonte('liga no (11) 99531-9977 ou 11971174080. comercial: 11 94205 8445', roteiro)).toEqual([]);
+  });
+  it('preco e numero de maquina nao sao telefone', () => {
+    expect(telefonesSemFonte('o pacote com 500 sai por R$ 205,00, máquina 40112', roteiro)).toEqual([]);
+  });
+});

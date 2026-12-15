@@ -15,13 +15,12 @@ import { searchKnowledge } from '../memory/kb.js';
 import { acharProduto, buscarContaCliente, catalogo, girakids, COMO_PEDIR, contaLinha, opcoesPagamento, resumoPedido, trocarPagamento, cotarFrete, criarContaCliente, enderecoPorCep, LOJA_URL, loginDe, produtoLinha, pedidosEmAndamento, pedidoAndamentoLinha, type ContaGirakids } from '../integrations/girakids.js';
 import { pareceComprovante } from '../integrations/pagou.js';
 import { fecharPedido, fecharPedidoPrimeplush, montarOrcamento } from '../integrations/vendas.js';
-import { conferirMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
+import { conferirMaquina, diagnosticoMaquina, liberarJogada, maquinaPorId, maquinasDoLocal, pagamentosDaMaquina } from '../integrations/suporte.js';
 import { comprovanteDoCliente, cruzarComprovante, falhouLiberacaoAutomatica, finaisDoCartao, lerComprovante, pagamentoJaUsado, registrarLiberacaoAutomatica, type Cruzamento } from '../integrations/comprovante.js';
 import { casarVendaTrocadora, liberarFichasTrocadora, lojasDaTrocadora, reiniciarTrocadora, ultimasVendasTrocadora, type UltimasVendas } from '../integrations/trocadora.js';
 import { redis } from '../lib/redis.js';
 import { catalogoPrimeplush, orcarPrimeplush, produtoLinhaPp, type OrcamentoPp } from '../integrations/primeplush.js';
 import { brl, clienteLinha, dia, gkHistorico, gkPorTelefone, type GkProduto } from '../integrations/gk.js';
-import { listarMaquinasDoCliente, PLATAFORMAS, type Maquina } from '../integrations/maquinas.js';
 
 /**
  * Contexto da execucao. Identidade (contato, thread) vem SEMPRE daqui, nunca de argumento do modelo:
@@ -899,29 +898,6 @@ function gabrielTools(ctx: ToolCtx): ToolSet {
   };
 }
 
-/** Maquinas do cliente MachinePay/CompactPay pelo telefone da conversa (cadastro no Grupo GK): nunca de outro cliente. */
-export async function maquinasDoClientePorTelefone(phone: string | null | undefined, filtro?: string) {
-  if (!phone) return { encontrado: false, orientacao: 'Sem telefone nesta conversa. Peça o número da máquina (aparece no adesivo do caixa) e use maquina_conferir.' };
-  const clientes = await gkPorTelefone(phone).catch(() => [] as Awaited<ReturnType<typeof gkPorTelefone>>);
-  if (!clientes.length) return { encontrado: false, orientacao: 'Não achei cadastro da MachinePay ou CompactPay com este telefone. Peça o número da máquina (aparece no adesivo do caixa) e use maquina_conferir; se não der, passe o suporte técnico.' };
-  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const plat = (p: string | undefined) => (p === 'compactpay' ? ['compactpay'] : ['machinepay', 'machinecoin']);
-  const out: string[] = [];
-  for (const c of clientes) {
-    const lista = (await listarMaquinasDoCliente(new RegExp(esc(c.nome.trim()), 'i')).catch(() => [] as Maquina[]))
-      .filter((m) => plat(c.produto).includes(m.plataforma))
-      .filter((m) => !filtro || m.id.includes(filtro.trim()) || m.nome.toLowerCase().includes(filtro.trim().toLowerCase()));
-    for (const m of lista.slice(0, 20)) {
-      out.push(`${PLATAFORMAS[m.plataforma]} · ${m.nome} [${m.id}] · ${m.online ? 'online' : 'OFFLINE'}${m.ultimaVenda ? ` · última venda ${m.ultimaVenda}` : ''}${m.vendasHoje != null ? ` · hoje ${brl(m.vendasHoje)}` : ''}`);
-    }
-  }
-  if (!out.length) return { encontrado: true, maquinas: [], orientacao: 'O cadastro existe, mas não achei as máquinas dele no sistema agora. Peça o número da máquina e use maquina_conferir; se não der, passe o suporte técnico.' };
-  return {
-    encontrado: true, maquinas: out,
-    orientacao: 'Já responda com o que achou: diga qual máquina está offline (nome e última venda). Não peça o número da máquina: você já tem. Se só uma bate com o que o cliente disse (ex.: ele disse offline e só uma está offline), é ela, não pergunte qual é. Diga só o que o sistema mostra; procedimento técnico só se estiver no que te ensinaram. Se ela está offline e o cliente já tentou desligar e ligar, ou você não tem mais o que conferir, passe já o suporte técnico da MachinePay.',
-  };
-}
-
 /**
  * Assessor (Gustavo, no numero do Leo): suporte MachinePay ate onde der, catalogo da Girakids e aviso aos donos.
  * Sem base de conhecimento, sem lacuna que vira base, sem agendar e sem passar para outro agente.
@@ -932,14 +908,32 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
   void _h; void _g; void _a;
   return {
     ...comuns,
-    maquina_conferir: clara.maquina_conferir,
-    maquina_liberar_jogada: clara.maquina_liberar_jogada,
     check_customer_status: clara.check_customer_status,
     get_full_thread_context: gabrielTools(ctx).get_full_thread_context,
-    minhas_maquinas: tool({
-      description: 'Máquinas do cliente MachinePay ou CompactPay desta conversa (achado pelo telefone do WhatsApp): cada máquina com online/offline, última venda e vendas de hoje. Use quando o cliente falar de máquina dele (offline, não recebe pix, não vende, travou) antes de pedir o número da máquina. Só mostra as máquinas DESTE cliente.',
-      inputSchema: z.object({ maquina: z.string().max(60).optional().describe('nome ou número da máquina que o cliente citou, para filtrar') }),
-      execute: wrap(ctx, 'minhas_maquinas', async ({ maquina }) => maquinasDoClientePorTelefone(ctx.contact.phone, maquina)),
+    diagnostico_maquina: tool({
+      description: 'Pagamento que não chega, máquina sem receber pix ou offline (cliente MachinePay): acha a máquina pela CONTA do cliente e pelo PONTO (nome do caixa; o cliente chama de ponto) e confere no sistema se está offline ou com internet oscilando, o último pagamento, se o pulso chegou e o último pulso. Manda o resumo para o Gabriel sozinho. Sem a conta, tenta achar pelo telefone desta conversa. Não precisa do número nem do nome da máquina.',
+      inputSchema: z.object({
+        conta: z.string().max(80).optional().describe('nome da conta do cliente na MachinePay (como ele se identifica)'),
+        ponto: z.string().max(80).optional().describe('nome do ponto ou caixa que o cliente disse'),
+        horario: z.string().max(20).optional().describe('horário do pagamento que não chegou, se o cliente disse'),
+        valor: z.number().optional(),
+      }),
+      execute: wrap(ctx, 'diagnostico_maquina', async ({ conta, ponto, horario, valor }) => {
+        let nomeConta = conta?.trim();
+        if (!nomeConta && ctx.contact.phone) nomeConta = (await gkPorTelefone(ctx.contact.phone).catch(() => []))[0]?.nome;
+        if (!nomeConta) return { achou: false, orientacao: 'Pergunte o nome da conta dele na MachinePay e o nome do ponto (caixa). Não peça número nem nome da máquina.' };
+        const d = await diagnosticoMaquina({ conta: nomeConta, ponto, horario, valor });
+        if ('erro' in d || !d.achou) return { ...d, orientacao: 'pontos_da_conta' in d && d.pontos_da_conta?.length ? 'Pergunte qual destes pontos é o dele (diga os nomes).' : 'Confirme com o cliente o nome da conta e do ponto, como aparece no app.' };
+        const chave = `diag-gabriel:${ctx.thread.id}:${ponto ?? ''}`;
+        if (await redis.set(chave, '1', 'EX', 1200, 'NX')) {
+          const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
+          await notifyGabriel(`🔎 Gustavo (número do Léo) · ${quem}${ctx.contact.phone && ctx.contact.name ? ` (${ctx.contact.phone})` : ''} diz que o pagamento não chega:\n${d.resumo}`, ctx.thread.instance).catch(() => undefined);
+        }
+        return {
+          ...d, resumo_enviado_ao_gabriel: true,
+          orientacao: 'Explique ao cliente em palavras simples o que viu (offline, internet oscilando, último pagamento e se o pulso chegou), sem jargão. Offline ou oscilando: peça para conferir a internet do ponto (roteador, chip ou wifi) e religar a máquina. Se continuar, ou se ele pedir ligação, passe o contato do Gabriel e do Mateus que está no roteiro. Não diga que vai confirmar com o Leonardo: isso é suporte da MachinePay.',
+        };
+      }),
     }),
     avisar_dono: tool({
       description: 'Avisa o Léo e o Gabriel (pelo Maestro) quando você não consegue resolver, não sabe a resposta, ou o assunto precisa do Léo: agendar horário, reunião, visita ou ligação com ele, disponibilidade dele, condição especial, qualquer confirmação dele. Depois diga ao cliente só que vai confirmar com o Leonardo e retorna.',
@@ -949,10 +943,10 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
       }),
       execute: wrap(ctx, 'avisar_dono', async ({ what, urgency }) => {
         const key = `avisar-dono:${ctx.thread.id}`;
-        if (!(await redis.set(key, '1', 'EX', 1200, 'NX'))) return { ok: true, note: 'Já avisado há pouco. Diga só que vai confirmar com o Leonardo e retorna.' };
+        if (!(await redis.set(key, '1', 'EX', 1200, 'NX'))) return { ok: true, note: 'Já avisado há pouco. Não repita que vai confirmar: diga com outras palavras que o recado já está com o Léo, ou só siga a conversa.' };
         const who = ctx.contact.name ?? ctx.contact.phone ?? ctx.contact.email;
         await notifyOwnersOf(ctx.thread.instance, `${urgency === 'HIGH' ? '🚨' : '🙋'} Gustavo (número do Léo): ${who}${ctx.contact.phone && ctx.contact.name ? ` (${ctx.contact.phone})` : ''} precisa de vocês: ${what}`);
-        return { ok: true, note: 'Avisado. Diga ao cliente só que vai confirmar com o Leonardo e retorna. Não confirme nada, não diga horário.' };
+        return { ok: true, note: 'Avisado. Diga uma vez, com suas palavras, que passou para o Léo e retorna (se já disse antes, não repita). Não confirme nada, não diga horário.' };
       }),
     }),
   };

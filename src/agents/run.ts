@@ -39,6 +39,12 @@ const WHATSAPP_RULES = `- Escreva como no WhatsApp: de 1 a 4 mensagens curtas, s
 const EMAIL_RULES = `- E-mail curto e direto, parágrafos de 1 a 3 frases, cumprimento simples no começo e seu nome no final (só o nome).
 - Sem textão, sem "venho por meio desta", sem listas longas.`;
 
+/** Tira as linhas "Nome = telefone" (agenda do Maestro) das regras que vao para o assessor. */
+export function semContatos(regras: string): string {
+  const linhas = regras.split('\n').filter((l) => !/^-\s*[^=]{2,60}=\s*[\d\s()+.-]{8,20}\s*$/.test(l));
+  return linhas.length ? linhas.join('\n') : '(nenhuma)';
+}
+
 const HORARIO_24H = 'Você responde a qualquer hora, 24 horas por dia, todos os dias. Nunca diga que está fora do horário, que acabou o expediente, que "amanhã eu vejo" ou que só responde em horário comercial. Se aparecer um horário de atendimento no que você sabe, ele vale para a loja ou para a equipe física, não para você responder.';
 const ROTEIRO_HORARIO = 'O atendimento humano é de segunda a sexta, das 6h às 19h (horário de Brasília); você atende fora dele. Se perguntarem, diga esse horário. Não prometa que alguém responde antes disso.';
 const ROTEIRO_STYLE = `Educado, simpático e direto, como um assessor respondendo no celular: frases curtas, português correto, sem gíria nem abreviação, sem apelidos.`;
@@ -66,7 +72,10 @@ export async function systemPrompt(agent: Specialist, pack: ContextPack, interna
     styleFor(numberOf(pack.thread.instance), pack.thread.company_slug).catch(() => ''),
     knowledgeFor(pack.blockText, pack.thread.company_slug, numberOf(pack.thread.instance)).catch(() => ({ text: '', evidence: [] as string[] })),
   ]);
-  const ownerRules = await ownerRulesFor(numberOf(pack.thread.instance));
+  const todasRegras = await ownerRulesFor(numberOf(pack.thread.instance));
+  // assessor: anotacao de contato do Maestro ("Leonardo Costa = 11 9...") e agenda interna, nao regra para cliente
+  // (teste real de 15/12: o Gustavo passou o celular do Leo que estava anotado no Maestro)
+  const ownerRules = roteiro ? semContatos(todasRegras) : todasRegras;
   const vars = {
     PERSONA_NAME: persona.name,
     PERSONA_ABOUT: persona.about || 'atendimento',

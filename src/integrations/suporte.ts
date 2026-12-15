@@ -137,3 +137,71 @@ export async function liberarJogada(maquinaId: string, valor: number) {
   if (!m) throw new Error('máquina não encontrada');
   return { maquina: m.nome, ...(await enviarCredito(m, valor)) };
 }
+
+// ------------------------------------------------------------------ diagnostico para o cliente MachinePay (Gustavo)
+const nrmTxt = (t: string) => norm(t).replace(/[^a-z0-9]+/g, ' ').trim();
+const escRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** O ponto (= caixa) que o cliente disse, entre as maquinas da conta: igual, contido ou com as mesmas palavras. */
+export function acharPonto<T extends { nome: string }>(maquinas: T[], ponto?: string): T[] {
+  if (!ponto?.trim()) return maquinas;
+  const p = nrmTxt(ponto);
+  const exato = maquinas.filter((m) => nrmTxt(m.nome) === p);
+  if (exato.length) return exato;
+  const contem = maquinas.filter((m) => nrmTxt(m.nome).includes(p) || p.includes(nrmTxt(m.nome)));
+  if (contem.length) return contem;
+  const palavras = p.split(' ').filter((w) => w.length >= 3);
+  return maquinas.filter((m) => palavras.length && palavras.every((w) => nrmTxt(m.nome).includes(w)));
+}
+
+/**
+ * Pagamento que nao chega na maquina do cliente MachinePay (15/12, Gabriel): acha a maquina pela CONTA do cliente e
+ * pelo PONTO (o nome do caixa; o cliente quase sempre chama de "ponto") e junta o que da para ver no sistema: online
+ * ou offline, internet oscilando (pagamento que expirou com a maquina sem internet), ultimo pagamento e se o pulso
+ * chegou, e o ultimo pulso que chegou. O resumo vai para o Gabriel.
+ */
+export async function diagnosticoMaquina(o: { conta: string; ponto?: string; horario?: string; valor?: number }) {
+  const conta = o.conta.trim();
+  if (conta.length < 3) return { erro: 'Falta o nome da conta do cliente.' };
+  const daConta = (await listarMaquinasDoCliente(new RegExp(escRe(conta), 'i')).catch(() => [] as Maquina[]))
+    .filter((m) => !/teste|machinepaynew|confrapag/i.test(m.nome));
+  if (!daConta.length) return { achou: false, motivo: `Não achei máquinas na conta "${conta}".` };
+  const doPonto = acharPonto(daConta, o.ponto);
+  if (doPonto.length !== 1) {
+    return {
+      achou: false,
+      motivo: o.ponto ? `Não achei um ponto só com "${o.ponto}" nessa conta.` : 'A conta tem mais de um ponto.',
+      pontos_da_conta: daConta.slice(0, 15).map((m) => `${m.nome} (${m.online ? 'online' : 'offline'})`),
+    };
+  }
+  const m = doPonto[0];
+  const [st, pags, desde] = await Promise.all([
+    statusMaquina(m).catch(() => undefined),
+    pagamentosDaMaquina(m).catch(() => [] as Pagamento[]),
+    offlineDesde(`${m.plataforma}:${m.id}`),
+  ]);
+  const online = (st as any)?.online ?? m.online;
+  const reais = pags.filter((p) => p.situacao !== 'teste');
+  const expirados = reais.filter((p) => p.situacao === 'expirado');
+  const ultimoPulso = reais.find((p) => p.situacao === 'liberada' || p.situacao === 'ficha_registrada');
+  const ultimo = reais[0];
+  let alvo: number | undefined;
+  const hm = o.horario?.match(/(\d{1,2})\s*[:h]\s*(\d{2})?/);
+  if (hm) {
+    const d = new Date(`${hojeBr()}T${hm[1].padStart(2, '0')}:${(hm[2] ?? '00')}:00-03:00`);
+    alvo = d.getTime() > Date.now() + 10 * 60_000 ? d.getTime() - 86400_000 : d.getTime();
+  }
+  const doCliente = reais.find((p) => (alvo === undefined || Math.abs(p.ts - alvo) < 2 * 3600_000) && (!o.valor || Math.abs(p.valor - o.valor) < 0.01));
+  const linha = (p?: Pagamento) => (p ? `${p.quando} · R$ ${p.valor.toFixed(2).replace('.', ',')} · ${p.forma} · ${SIGNIFICA[p.situacao] ?? p.situacao}` : 'nenhum hoje nem ontem');
+  const internet = !online ? `OFFLINE${desde ? ` desde ${horaBr(new Date(desde))}` : ''}`
+    : expirados.length ? `online agora, mas OSCILANDO (${expirados.length} pagamento(s) expirado(s) por falta de internet, o último às ${expirados[0].quando})` : 'online';
+  const wifi = (st as any)?.wifi ? ` · sinal wifi ${(st as any).wifi}` : '';
+  const resumo = [
+    `Conta ${m.cliente ?? conta} · ponto ${m.nome} (${m.plataforma === 'machinepay' ? 'MachinePay' : m.plataforma === 'compactpay' ? 'CompactPay' : 'Machine Coin'} ${m.id})`,
+    `Internet: ${internet}${wifi}`,
+    `Último pagamento: ${linha(ultimo)}`,
+    `Último pulso que chegou: ${ultimoPulso ? `${ultimoPulso.quando} · R$ ${ultimoPulso.valor.toFixed(2).replace('.', ',')}` : 'nenhum hoje nem ontem'}`,
+    ...(o.horario || o.valor ? [`Pagamento que o cliente citou (${[o.horario, o.valor ? `R$ ${o.valor}` : ''].filter(Boolean).join(', ')}): ${doCliente ? linha(doCliente) : 'não achei no sistema'}`] : []),
+  ].join('\n');
+  return { achou: true, online, oscilando: online && expirados.length > 0, resumo, ultimos_pagamentos: reais.slice(0, 5).map(linha) };
+}

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 // Gustavo, assessor do Leo (15/12): no numero do Leo a IA segue so o roteiro e o que os donos ensinaram
 const consultas: string[] = [];
 vi.mock('../src/lib/db.js', () => ({
-  q: async (sql: string) => { consultas.push(sql); return sql.includes('owner_memory') ? [{ id: 1, instance: 'nucleo', fact: 'Comercial 1 da Girakids = 11 90000-0000', updated_at: new Date() }] : []; },
+  q: async (sql: string) => { consultas.push(sql); return sql.includes('owner_memory') ? [{ id: 1, instance: 'nucleo', fact: 'Quando pedirem o financeiro, passar o WhatsApp 11 90000-0000', updated_at: new Date() }] : []; },
   one: async () => undefined,
 }));
 const knowledgeFor = vi.fn(async () => ({ text: 'BASE: catálogo https://exemplo', evidence: ['base'] }));
@@ -22,6 +22,10 @@ const pack = (instance: string, role = 'LEAD') => ({
 });
 
 describe('Gustavo no numero do Leo', () => {
+  it('anotacao de contato do Maestro nao vai para o assessor', async () => {
+    const { semContatos } = await import('../src/agents/run.js');
+    expect(semContatos('- Leonardo Costa = 11 97117-3117\n- Desconto = sem autonomia\n- Comercial 1 = (11) 94205-8445 para pedidos')).toBe('- Desconto = sem autonomia\n- Comercial 1 = (11) 94205-8445 para pedidos');
+  });
   it('o numero do Leo tem roteiro e quem fala e o Gustavo', () => {
     expect(roteiroDo('nucleo')?.prompt).toBe('gustavo');
     expect(roteiroDo('joao')).toBeUndefined();
@@ -39,7 +43,7 @@ describe('Gustavo no numero do Leo', () => {
     expect(s.text).toContain('www.girakids.com');
     expect(s.text).toContain('O QUE O LÉO E O GABRIEL TE ENSINARAM');
     expect(s.text).toContain('(11) 94205-8445');
-    expect(s.text).toContain('Comercial 1 da Girakids = 11 90000-0000');
+    expect(s.text).toContain('Quando pedirem o financeiro, passar o WhatsApp 11 90000-0000');
     expect(s.text).toContain('das 6h às 19h');
     expect(s.text).not.toContain('24 horas por dia');
     expect(s.text).not.toContain('meu chapa'); // jeito do Leo com o contato nao passa para o assessor

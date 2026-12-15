@@ -57,6 +57,13 @@ export const confirmsAgenda = (t: string, clientTexts: string[] = []) => {
 };
 const nrmAg = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
+/** Telefones do texto (com DDD) que nao aparecem na fonte (compara os 8 ultimos digitos). */
+export function telefonesSemFonte(text: string, fonte: string): string[] {
+  const digitosFonte = fonte.replace(/\D/g, '');
+  const achados = text.match(/(?:\+?55\s?)?\(?\d{2}\)?\s?9?\s?\d{4}[-\s.]?\d{4}\b/g) ?? [];
+  return achados.filter((f) => !digitosFonte.includes(f.replace(/\D/g, '').slice(-8)));
+}
+
 const SELF_AS_BOT =/\b(assistente (do|da|de|virtual)|sou (o|a|um|uma) (assistente|bot|rob[oô]|ia)|atendimento autom[aá]tico|agente virtual)\b/i;
 export const ASKS_BOT = /\b(rob[oô]|bot|\bia\b|intelig[eê]ncia artificial|chat ?gpt|autom[aá]tic|é (uma )?pessoa|é gente|é humano)\b/i;
 /** Cumprimento ou mensagem curta sem pedido ("oi", "blz", "iai dboa?"). */
@@ -342,6 +349,8 @@ export async function checkOutput(o: {
   precoFontes?: string[];
   /** comercial (Joao): jeito curto do comercial; ultimas = nossas ultimas mensagens nesta conversa */
   comercial?: { ultimas: string[] };
+  /** assessor (numero com roteiro): telefone so sai se estiver na fonte (roteiro, regras ensinadas, ferramenta) */
+  soTelefoneDaFonte?: boolean;
 }): Promise<OutputCheck> {
   const issues: string[] = [];
   if (o.alreadyGreeted) o.text = semCumprimentoRepetido(o.text);
@@ -395,6 +404,8 @@ export async function checkOutput(o: {
       : [];
     if (strange.length) issues.push(`usa palavras que você nunca usa (${strange.slice(0, 8).join(', ')}): troque por palavras simples do seu dia a dia ou tire a frase`);
   }
+  const fones = o.soTelefoneDaFonte ? telefonesSemFonte(o.text, evidence) : [];
+  if (fones.length) issues.push(`passa telefone que não está no roteiro nem no que te ensinaram (${fones.join(', ')}): tire esse número. Nunca passe telefone pessoal de ninguém; se pedirem o contato do Léo, diga que vai avisar ele e que ele retorna`);
   const figs = unsupportedFigures(o.text, evidence);
   if (figs.length) issues.push(`cita valores, prazos ou especificações que não vieram de ferramenta nem de aprovação (${figs.join(', ')}): tire só esses valores e deixe o resto da mensagem como está. Não acrescente "vou confirmar", "vou verificar" nem nenhuma promessa ou ação nova que não estava na mensagem`);
   if (o.agent === 'CLARA' && !o.kbConsulted && /(\n\s*\d+[.)]\s|clique em|acesse o menu|v[aá] em configura)/i.test(o.text)) {
@@ -428,7 +439,7 @@ export async function checkOutput(o: {
       await addCost(costUsd(r.modelSpec, r.usage.inputTokens, r.usage.outputTokens));
       const limpo = semSku(limparInvisiveis(r.text).trim());
       const fixed = semApresentacaoAlheia(o.comercial ? jeitoComercial(limpo, o.comercial.ultimas) : limpo, o.personaName);
-      if (!fixed || pareceIngles(fixed) || ACAO_COM_TERCEIRO.test(fixed) || rastreioSemFonte(fixed, [...o.evidence, ...(o.clientTexts ?? [])]).length || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed, o.clientTexts) || compatibilidadeSemFonte(fixed, fontesCompat).length
+      if (!fixed || pareceIngles(fixed) || ACAO_COM_TERCEIRO.test(fixed) || rastreioSemFonte(fixed, [...o.evidence, ...(o.clientTexts ?? [])]).length || TECNICO_RE.test(fixed) || META_RE.test(fixed) || confirmsAgenda(fixed, o.clientTexts) || (o.soTelefoneDaFonte && telefonesSemFonte(fixed, evidence).length) || compatibilidadeSemFonte(fixed, fontesCompat).length
         || (o.precoFontes && precosSemFonte(fixed, o.precoFontes).length)) continue;
       // segunda passada so com regras: dado sensivel ou afirma ser humano, bloqueia
       if (SENSITIVE_RE.some((x) => x.test(fixed)) || CLAIMS_HUMAN.test(fixed)) return { text: o.text, issues, blocked: true };
