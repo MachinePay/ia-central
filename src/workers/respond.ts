@@ -285,7 +285,10 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
   await redis.del(emptyKey(threadId, lastSeen));
 
   const check = await checkOutput({
-    text: reply, channel: thread.channel, agent, evidence: result?.ctx.evidence ?? [],
+    // o que ja foi mandado nesta conversa (IA ou equipe) tambem e fonte: ja passou pela trava ou veio de gente.
+    // Sem isso, repetir "temos 27mm e 32mm" sem chamar a ferramenta de novo virava "tenho em." (teste real de 15/12)
+    text: reply, channel: thread.channel, agent,
+    evidence: [...(result?.ctx.evidence ?? []), ...pack.recent.filter((m) => m.direction === 'OUTBOUND' && m.status !== 'DRAFT' && m.content).map((m) => m.content)],
     facts: thread.facts, kbConsulted: result?.ctx.kbConsulted ?? false,
     intimateAllowed: INTIMATE_RE.test(pack.contact.treatment ?? '') || pack.recent.some((m) => m.sender === 'HUMAN' && INTIMATE_RE.test(m.content)),
     didAction: (result?.ctx.log ?? []).some((l) => /^(girakids_(orcamento|aprovar_orcamento)|primeplush_(orcamento|fechar_pedido))$/.test(l.tool) && !(l.output as any)?.erro && !(l.output as any)?.error),
