@@ -22,6 +22,7 @@ import { respostaPronta } from '../memory/quick-replies.js';
 import { BOAS_VINDAS_SUPORTE, boasVindasJaSaiu, ESPERA_AUTOMATICA_MS, NOTA_DEPOIS_DA_PADRAO, NUMEROS_COM_BOAS_VINDAS, precisaBoasVindas, semBoasVindasRepetida } from '../support/boas-vindas.js';
 import { route, switchLimitReached, type RouteDecision } from '../routing/route.js';
 import { AVISO_DO_DIA, avisoJaSaiu, avisoValendo, NOTA_DEPOIS_DO_AVISO } from '../support/aviso-do-dia.js';
+import { avisoExpedicaoJaSaiu, ehSemResposta, expedicaoAberta, notaExpedicaoFechada, NUMEROS_COM_EXPEDICAO, SEM_RESPOSTA } from '../support/expedicao.js';
 
 const LOCK_MS = 90_000;
 const SUMMARY_EVERY = 10;
@@ -144,6 +145,15 @@ async function respond(threadId: string, started: number) {
     if (decision.action === 'AGENT') decision.internalNote = `${decision.internalNote ?? ''}\n${NOTA_DEPOIS_DO_AVISO}`.trim();
   }
 
+  // expedicao/estoque fechados (fora de seg-sex 9h-18h): avisa uma vez que confirma quando abrir; se insistir, nao responde
+  let expedicaoFechada = false;
+  if (decision.action === 'AGENT' && decision.agent === 'JOAO' && thread.channel === 'WHATSAPP' && NUMEROS_COM_EXPEDICAO.has(numberOf(thread.instance))
+      && !expedicaoAberta() && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.agent)) {
+    expedicaoFechada = true;
+    const jaAvisou = await avisoExpedicaoJaSaiu(threadId).catch(() => false);
+    decision.internalNote = `${decision.internalNote ?? ''}\n${notaExpedicaoFechada(jaAvisou)}`.trim();
+  }
+
   // horario da IA ligado: na primeira resposta do turno para esta pessoa, cumprimenta e se apresenta com o turno
   let apresentar = false;
   if (!avisou && decision.action === 'AGENT' && thread.channel === 'WHATSAPP') {
@@ -161,7 +171,7 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
   }
 
   // pergunta de sempre (cumprimento, catalogo): resposta pronta da equipe, sem gastar o modelo grande
-  if (!apresentar && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.agent)) {
+  if (!apresentar && !expedicaoFechada && decision.action === 'AGENT' && thread.channel === 'WHATSAPP' && !isPersonalChat(pack.contact.role, thread.facts, undefined, decision.agent)) {
     const pronta = await respostaPronta({ instance: thread.instance, contact: pack.contact, block: pack.block, recent: pack.recent }).catch(() => undefined);
     if (pronta) {
       let text = pronta.text;
@@ -248,6 +258,14 @@ PRIMEIRA RESPOSTA DO SEU TURNO para esta pessoa: comece com um cumprimento norma
       }
     }
   }
+
+  // expedicao fechada e o cliente insistiu no mesmo assunto: a IA escolheu nao responder (ja tinha avisado)
+  if (reply && ehSemResposta(reply)) {
+    await redis.del(emptyKey(threadId, lastSeen));
+    await saveRun(threadId, runLog(agent, result, { ...(routeLog as object), expedicaoFechada: true }, started, 'SILENT', '', 'expedicao fechada: ja avisado, cliente insistiu'));
+    return;
+  }
+  if (reply.includes(SEM_RESPOSTA)) reply = reply.replace(new RegExp(`\\W*${SEM_RESPOSTA}\\W*`, 'g'), ' ').trim();
 
   if (!reply) {
     // nunca deixar o cliente sem resposta: tenta de novo (ate 2 vezes); se ainda assim nao sair, avisa o dono
