@@ -918,7 +918,7 @@ export async function maquinasDoClientePorTelefone(phone: string | null | undefi
   if (!out.length) return { encontrado: true, maquinas: [], orientacao: 'O cadastro existe, mas não achei as máquinas dele no sistema agora. Peça o número da máquina e use maquina_conferir; se não der, passe o suporte técnico.' };
   return {
     encontrado: true, maquinas: out,
-    orientacao: 'Diga ao cliente só o que o sistema mostra (online ou offline, última venda). Não invente procedimento técnico: só passe passo a passo se estiver no que te ensinaram. Se não resolver na conversa, passe o suporte técnico da MachinePay.',
+    orientacao: 'Já responda com o que achou: diga qual máquina está offline (nome e última venda). Não peça o número da máquina: você já tem. Se só uma bate com o que o cliente disse (ex.: ele disse offline e só uma está offline), é ela, não pergunte qual é. Diga só o que o sistema mostra; procedimento técnico só se estiver no que te ensinaram. Se ela está offline e o cliente já tentou desligar e ligar, ou você não tem mais o que conferir, passe já o suporte técnico da MachinePay.',
   };
 }
 

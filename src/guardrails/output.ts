@@ -16,6 +16,17 @@ const SPECS = /\b\d+(?:[.,/]\d+)*\s?(?:V|W|kW|A|GB|MB|Mbps|cm|mm|m|kg|g|pol(?:eg
 const WA_MAX_CHARS = 1800;
 /** "vou liberar", "ja reinicio", "te mando agora", "ja estornei"... (averiguar/ver/checar continuam permitidos) */
 const ACTION_VERBS = '(liber|reinici|reset|ajust|corrig|resolv|estorn|reembols|credit|recredit|envi|mand|transfer|desbloque|troc|configur|instal|deslig|lig)';
+/**
+ * O que nao e promessa da IA: recusa ("nao consigo te ligar", "nao da para resolver") e o que o CLIENTE fez
+ * ("voce ja desligou e ligou", "como ja reiniciou"). Sem isso a trava reescrevia respostas certas e grudava
+ * "vou dar uma averiguada" no fim (simulacao do Gustavo, 15/12).
+ */
+const semRecusaNemCliente = (t: string) => t
+  .replace(/\bn[aã]o (consigo|posso|d[aá] (pra|para)|vou|tenho como)\s+(\w+\s+){0,3}/gi, ' ')
+  .replace(/\b(voc[eê]|vc|cliente|ele|ela)\s+(j[aá]\s+)?\w+(ou|eu|iu)\b/gi, ' ')
+  .replace(/\bj[aá]\s+\w+(ou|eu|iu)\b/gi, ' ')
+  .replace(/\b(desligar e ligar|desligou e ligou|desliguei e liguei|deslig\w* e (re)?lig\w*)\b/gi, ' ');
+export const prometeAcao = (t: string) => PROMISES_ACTION.test(semRecusaNemCliente(t));
 const PROMISES_ACTION = new RegExp(
   `\\b(vou|vamos|irei|ja|já|agora mesmo|te|a gente vai)\\s+(te\\s+|lhe\\s+|ja\\s+|já\\s+)?${ACTION_VERBS}\\w*` +
   `|\\b${ACTION_VERBS}u?ei\\b`,
@@ -29,7 +40,7 @@ const AGENDA_COMMIT = /\b(por volta d[aeo]s?|separad[oa]s? (pra|para)|deixo sepa
 const AGENDA_CONTEXT = /(\b\d{1,2}\s?(:\d{2}|h\d{0,2}\b|horas?\b)|\b(amanh[aã]|hoje [àa] (tarde|noite)|de manh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|semana que vem|reuni[aã]o|visita|agend|marc(ar|ado|amos)|hor[aá]rio|na empresa|no escrit[oó]rio|aqui na loja|dispon[ií]vel))/i;
 // frases sobre um pagamento ja feito ("pagou R$ 6 as 02:49", "nao consigo liberar sem o comprovante") nao sao agenda:
 // no suporte elas viravam alarme falso e a resposta era reescrita (teste do Leo, 04/12)
-const PAGAMENTO = /comprovante|pagamento|pagou|paguei|pago\b|pix|cart[aã]o|d[eé]bito|cr[eé]dito|ficha|R\$|liberar|libera[cç][aã]o|trocadora|totem|extrato/i;
+const PAGAMENTO = /comprovante|pagamento|pagou|paguei|pago\b|pix|cart[aã]o|d[eé]bito|cr[eé]dito|ficha|R\$|liberar|libera[cç][aã]o|trocadora|totem|extrato|[uú]ltima venda|vend(a|eu|as) (de )?hoje|offline|online/i;
 const semPagamento = (t: string) => t.split(/(?<=[.!?\n])\s*/).filter((s) => !PAGAMENTO.test(s)).join(' ');
 /**
  * Combina dia/hora/visita? Dia ou hora que o PROPRIO cliente falou pode ser repetido ("retirada na quinta" quando ele
@@ -38,7 +49,8 @@ const semPagamento = (t: string) => t.split(/(?<=[.!?\n])\s*/).filter((s) => !PA
  */
 export const confirmsAgenda = (t: string, clientTexts: string[] = []) => {
   const s = semPagamento(t);
-  if (!AGENDA_COMMIT.test(s)) return false;
+  // "nao consigo resolver por aqui" nao e compromisso de agenda
+  if (!AGENDA_COMMIT.test(s.replace(/\bn[aã]o (consigo|posso)\b/gi, ' '))) return false;
   const disse = nrmAg(clientTexts.join(' | '));
   const ctx = new RegExp(AGENDA_CONTEXT.source, 'gi');
   return [...s.matchAll(ctx)].some((m) => !disse.includes(nrmAg(m[0]).replace(/\s+/g, ' ').trim()));
@@ -368,7 +380,7 @@ export async function checkOutput(o: {
   const beneficio = beneficioInventado(o.text);
   if (beneficio.length) issues.push(`oferece condição, benefício ou exceção que ninguém autorizou ("${beneficio.join('" / "').slice(0, 200)}"): tire isso. Se o cliente pediu uma exceção, diga só uma vez que vai ver com o pessoal`);
   if (!o.didAction && /\b(segue (o |seu )?pedido|pedido (j[aá] )?(lan[cç]ado|gerado|feito|confirmado)|(j[aá] )?(iremos|vamos|vou) lan[cç]ar o pedido)\b/i.test(o.text)) issues.push('diz que o pedido foi feito, lançado ou que "segue o pedido", mas nenhum pedido foi feito pela ferramenta: tire isso. Fale só do que foi combinado e o que falta para fechar');
-  if (!o.didAction && PROMISES_ACTION.test(o.text)) issues.push(`promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: ${o.comercial ? '"só um minutinho, vou verificar"' : '"vou dar uma averiguada, so um instante"'}`);
+  if (!o.didAction && prometeAcao(o.text)) issues.push(`promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: ${o.comercial ? '"só um minutinho, vou verificar"' : '"vou dar uma averiguada, so um instante"'}`);
   if (confirmsAgenda(o.text, o.clientTexts)) issues.push(`confirma, oferece ou combina horário, dia, reunião, visita ou presença que o cliente NÃO pediu: isso só a pessoa de verdade decide. Tire esse horário/dia (o que o próprio cliente pediu pode ficar) sem pôr outro no lugar${o.comercial ? '' : ' e diga só que vai ver e já fala (ex.: "vou ver aqui e ja te falo")'}. Não ofereça nenhum horário`);
   if (/\b(olhada remota|acesso remoto|remotamente|conex[aã]o remota|reinici(o|ar) remot)/i.test(o.text)) issues.push('oferece acesso/olhada remota, que você não consegue fazer: troque por "vou ver aqui e te falo"');
   if (!o.intimateAllowed && INTIMATE_RE.test(o.text)) issues.push('usa apelido ou carinho (amor, bb...) com quem você não trata assim: fale do seu jeito geral, sem apelidos');

@@ -38,6 +38,7 @@ describe('Gustavo no numero do Leo', () => {
     expect(s.text).toContain('(11) 99531-9977');
     expect(s.text).toContain('www.girakids.com');
     expect(s.text).toContain('O QUE O LÉO E O GABRIEL TE ENSINARAM');
+    expect(s.text).toContain('(11) 94205-8445');
     expect(s.text).toContain('Comercial 1 da Girakids = 11 90000-0000');
     expect(s.text).toContain('das 6h às 19h');
     expect(s.text).not.toContain('24 horas por dia');
