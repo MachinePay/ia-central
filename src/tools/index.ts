@@ -911,7 +911,7 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
     check_customer_status: clara.check_customer_status,
     get_full_thread_context: gabrielTools(ctx).get_full_thread_context,
     minha_mensalidade: tool({
-      description: 'Mensalidade da MachinePay/CompactPay do cliente desta conversa, no Grupo GK: valor (R$ 40 por máquina), vencimento, se está em dia ou atrasado e o PIX em aberto. Acha pelo telefone desta conversa; se não achar, pelo nome da CONTA que o cliente disser (busca aproximada). Pela conta: chame primeiro com confirmado=false, confirme com o cliente o nome da conta encontrado e só depois chame com confirmado=true.',
+      description: 'Mensalidade da MachinePay/CompactPay do cliente desta conversa, no Grupo GK: valor (R$ 40 por máquina), vencimento, se está em dia ou atrasado e o PIX em aberto. Se o cliente já disse a conta na conversa, passe em conta (ela vale mais que o telefone); senão acha pelo telefone desta conversa e, se não achar, pergunte a conta (busca aproximada). Pela conta: chame primeiro com confirmado=false, confirme com o cliente o nome da conta encontrado e só depois chame com confirmado=true.',
       inputSchema: z.object({
         conta: z.string().max(80).optional().describe('nome da conta (empresa) que o cliente disse'),
         confirmado: z.boolean().optional().describe('true só depois que o cliente confirmou que a conta encontrada é a dele'),
@@ -928,7 +928,7 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
           }
           return { encontrado: true, clientes: out, regra: REGRA };
         };
-        const peloTel = ctx.contact.phone ? await gkPorTelefone(ctx.contact.phone).catch(() => [] as GkCliente[]) : [];
+        const peloTel = !conta?.trim() && ctx.contact.phone ? await gkPorTelefone(ctx.contact.phone).catch(() => [] as GkCliente[]) : [];
         if (peloTel.length) return detalhar(peloTel);
         if (!conta?.trim()) return { encontrado: false, regra: REGRA, orientacao: 'Não achei pelo telefone. Pergunte o nome da conta dele na MachinePay (como aparece no app). Enquanto isso, pode dizer que a mensalidade é R$ 40 por máquina.' };
         const todos = (await Promise.all((['machinepay', 'compactpay'] as GkProduto[]).map((p) => gkClientes(p).catch(() => [] as GkCliente[])))).flat();
