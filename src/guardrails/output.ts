@@ -403,7 +403,12 @@ export async function checkOutput(o: {
   const beneficio = beneficioInventado(o.text);
   if (beneficio.length) issues.push(`oferece condição, benefício ou exceção que ninguém autorizou ("${beneficio.join('" / "').slice(0, 200)}"): tire isso. Se o cliente pediu uma exceção, diga só uma vez que vai ver com o pessoal`);
   if (!o.didAction && /\b(segue (o |seu )?pedido|pedido (j[aá] )?(lan[cç]ado|gerado|feito|confirmado)|(j[aá] )?(iremos|vamos|vou) lan[cç]ar o pedido)\b/i.test(o.text)) issues.push('diz que o pedido foi feito, lançado ou que "segue o pedido", mas nenhum pedido foi feito pela ferramenta: tire isso. Fale só do que foi combinado e o que falta para fechar');
-  if (!o.didAction && prometeAcao(o.text)) issues.push(`promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: ${o.comercial ? '"só um minutinho, vou verificar"' : '"vou dar uma averiguada, so um instante"'}`);
+  if (!o.didAction && prometeAcao(o.text)) {
+    issues.push(o.soTelefoneDaFonte
+      // assessor: so tira a promessa; "vou dar uma averiguada" no fim de uma resposta ja completa ficava sem sentido (teste real de 15/12)
+      ? 'promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar, passar algo depois...): tire só essa frase e deixe o resto como está. Não acrescente "vou verificar", "vou averiguar" nem frase nova'
+      : `promete ou diz que fez uma ação (liberar, reiniciar, enviar, estornar...): troque por acalmar e dizer que vai averiguar, ex.: ${o.comercial ? '"só um minutinho, vou verificar"' : '"vou dar uma averiguada, so um instante"'}`);
+  }
   if (confirmsAgenda(o.text, o.clientTexts)) issues.push(`confirma, oferece ou combina horário, dia, reunião, visita ou presença que o cliente NÃO pediu: isso só a pessoa de verdade decide. Tire esse horário/dia (o que o próprio cliente pediu pode ficar) sem pôr outro no lugar${o.comercial ? '' : ' e diga só que vai ver e já fala (ex.: "vou ver aqui e ja te falo")'}. Não ofereça nenhum horário`);
   if (/\b(olhada remota|acesso remoto|remotamente|conex[aã]o remota|reinici(o|ar) remot)/i.test(o.text)) issues.push('oferece acesso/olhada remota, que você não consegue fazer: troque por "vou ver aqui e te falo"');
   if (!o.intimateAllowed && INTIMATE_RE.test(o.text)) issues.push('usa apelido ou carinho (amor, bb...) com quem você não trata assim: fale do seu jeito geral, sem apelidos');

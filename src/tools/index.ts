@@ -916,7 +916,8 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
         conta: z.string().max(80).optional().describe('nome da conta (empresa) que o cliente disse'),
         confirmado: z.boolean().optional().describe('true só depois que o cliente confirmou que a conta encontrada é a dele'),
       }),
-      execute: wrap(ctx, 'minha_mensalidade', async ({ conta, confirmado }) => {
+      execute: wrap(ctx, 'minha_mensalidade', async ({ conta: contaDita, confirmado: confirmadoDito }) => {
+        let conta = contaDita; let confirmado = confirmadoDito;
         const REGRA = 'A mensalidade é R$ 40 por máquina. Informe só a situação deste cliente. Não prometa baixa, desconto nem prazo; se ele disser que já pagou, agradeça e diga que vai ser conferido.';
         const detalhar = async (cs: GkCliente[]) => {
           const out = [];
@@ -928,6 +929,8 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
           }
           return { encontrado: true, clientes: out, regra: REGRA };
         };
+        if (!conta?.trim()) conta = (await redis.get(`conta-cliente:${ctx.thread.id}`).catch(() => null)) ?? undefined;
+        if (conta?.trim() && !confirmado && await redis.get(`conta-cliente:${ctx.thread.id}`).catch(() => null)) confirmado = true; // ja confirmada na conversa pelo diagnostico
         const peloTel = !conta?.trim() && ctx.contact.phone ? await gkPorTelefone(ctx.contact.phone).catch(() => [] as GkCliente[]) : [];
         if (peloTel.length) return detalhar(peloTel);
         if (!conta?.trim()) return { encontrado: false, regra: REGRA, orientacao: 'Não achei pelo telefone. Pergunte o nome da conta dele na MachinePay (como aparece no app). Enquanto isso, pode dizer que a mensalidade é R$ 40 por máquina.' };
@@ -955,6 +958,8 @@ export function assessorTools(ctx: ToolCtx): ToolSet {
         if (!nomeConta && !local) return { achou: false, orientacao: 'Pergunte numa mensagem só: onde fica a máquina (shopping, cidade, lugar), qual bichinho tinha nela (ex.: Stitch, Vingadores, Pokémon), o valor, se pagou com pix ou cartão e mais ou menos que horas. Se a pessoa for dona do ponto, peça o nome da conta e do ponto. Não peça número da máquina.' };
         const d = await diagnosticoMaquina({ conta: nomeConta, ponto, local, horario, valor, forma });
         if ('erro' in d || !d.achou) return { ...d, orientacao: 'NÃO mande lista de máquinas nem de pontos para o cliente. Se ainda não perguntou, pergunte UMA vez mais detalhe (quem joga: o lugar e qual máquina, horário e valor; dono do ponto: como a conta ou o ponto aparecem no app). Se já perguntou e de novo não achou, não peça mais: passe o suporte técnico (Gabriel e Mateus, do roteiro).' };
+        // a conta achada vale para a mensalidade depois (nao cair no cadastro do telefone: teste real de 15/12)
+        if (nomeConta && 'conta' in d && d.conta) await redis.set(`conta-cliente:${ctx.thread.id}`, nomeConta, 'EX', 86400).catch(() => undefined);
         const chave = `diag-gabriel:${ctx.thread.id}:${ponto ?? ''}`;
         if (await redis.set(chave, '1', 'EX', 1200, 'NX')) {
           const quem = ctx.contact.name ?? ctx.contact.phone ?? 'cliente';
